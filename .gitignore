@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+.pytest_cache/
+
+# PyInstaller build artifacts
+build/
+dist/
+*.spec
+
+# Runtime logs & local user snapshots
+*.log
+backup_state.json
+settings.json
+
+# Editors & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
