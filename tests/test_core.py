@@ -229,6 +229,60 @@ class TestDnsGuard(unittest.TestCase):
         finally:
             srv.stop()
 
+    def test_udp_connreset_survival_and_real_upstream_forwarding(self) -> None:
+        srv = SmartDnsServer(listen_host="127.0.0.1", listen_port=0, filter_video_ipv6=True)
+        port = srv.start()
+        port6 = srv.bound_port6
+        try:
+            # Trigger Windows WSAECONNRESET (10054) by closing client UDP sockets immediately after send
+            for idx in range(5):
+                c4 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                c4.sendto(build_dns_query("www.douyin.com", qtype=1, txid=0x2000 + idx), ("127.0.0.1", port))
+                c4.close()
+                if port6:
+                    c6 = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+                    c6.sendto(build_dns_query("v3-web.douyinvod.com", qtype=1, txid=0x3000 + idx), ("::1", port6))
+                    c6.close()
+
+            time.sleep(0.15)
+            self.assertTrue(srv.is_running())
+            if port6:
+                self.assertTrue(srv.get_status()["ipv6_listening"])
+
+            # Verify fresh PCDN, AAAA/HTTPS filter, and real upstream A-record forwarding still work
+            s4 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s4.settimeout(2.5)
+            try:
+                s4.sendto(build_dns_query("xy111x111x111x111xy.mcdn.bilivideo.cn", qtype=1, txid=0x4001), ("127.0.0.1", port))
+                r_pcdn, _ = s4.recvfrom(4096)
+                _, f_pcdn, _, _, _, _ = struct.unpack("!HHHHHH", r_pcdn[:12])
+                self.assertEqual(f_pcdn & 0x0F, 3)
+
+                for dom, tx in (("v3-web.douyinvod.com", 0x4002), ("www.douyin.com", 0x4003)):
+                    s4.sendto(build_dns_query(dom, qtype=1, txid=tx), ("127.0.0.1", port))
+                    r_up, _ = s4.recvfrom(4096)
+                    r_tx, r_fl, _, r_an, _, _ = struct.unpack("!HHHHHH", r_up[:12])
+                    self.assertEqual(r_tx, tx)
+                    self.assertEqual(r_fl & 0x0F, 0)
+                    self.assertGreaterEqual(r_an, 1)
+            finally:
+                s4.close()
+
+            if port6:
+                s6 = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+                s6.settimeout(2.5)
+                try:
+                    s6.sendto(build_dns_query("v3-web.douyinvod.com", qtype=1, txid=0x4004), ("::1", port6))
+                    r6, _ = s6.recvfrom(4096)
+                    r6_tx, r6_fl, _, r6_an, _, _ = struct.unpack("!HHHHHH", r6[:12])
+                    self.assertEqual(r6_tx, 0x4004)
+                    self.assertEqual(r6_fl & 0x0F, 0)
+                    self.assertGreaterEqual(r6_an, 1)
+                finally:
+                    s6.close()
+        finally:
+            srv.stop()
+
 
 class TestDiagnosticsAndRules(unittest.TestCase):
     def test_non_destructive_full_audit(self) -> None:

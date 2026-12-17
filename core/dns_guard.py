@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import atexit
 import collections
+import concurrent.futures
+import ctypes
 import fnmatch
 import ipaddress
 import json
@@ -20,6 +22,29 @@ from typing import Any
 from core.backup_manager import BackupManager
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _disable_udp_connreset(sock: socket.socket) -> None:
+    """Prevent Windows WSAECONNRESET (10054) from killing UDP server recvfrom() loops."""
+    if os.name != "nt":
+        return
+    try:
+        sio_udp_connreset = 0x9800000C
+        val = ctypes.c_int(0)
+        out = ctypes.c_ulong(0)
+        ctypes.windll.ws2_32.WSAIoctl(
+            sock.fileno(),
+            sio_udp_connreset,
+            ctypes.byref(val),
+            ctypes.sizeof(val),
+            None,
+            0,
+            ctypes.byref(out),
+            None,
+            None,
+        )
+    except Exception:
+        pass
 
 DEFAULT_PCDN_SUFFIXES: tuple[str, ...] = (
     "mcdn.bilivideo.cn",
@@ -228,6 +253,7 @@ class SmartDnsServer:
         self._sock6: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._thread6: threading.Thread | None = None
+        self._executor: concurrent.futures.ThreadPoolExecutor | None = None
         self._stop_event = threading.Event()
         self._lock = threading.RLock()
 
@@ -253,11 +279,19 @@ class SmartDnsServer:
                 return self.bound_port or self.listen_port
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 262144)
+            except OSError:
+                pass
+            _disable_udp_connreset(sock)
             sock.bind((self.listen_host, self.listen_port))
             sock.settimeout(0.4)
             self._sock = sock
             self.bound_port = sock.getsockname()[1]
             self._stop_event.clear()
+            self._executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=32, thread_name_prefix="DnsWorker"
+            )
             self._thread = threading.Thread(
                 target=self._serve_loop,
                 args=(sock,),
@@ -270,8 +304,13 @@ class SmartDnsServer:
                 try:
                     sock6 = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
                     sock6.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    try:
+                        sock6.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 262144)
+                    except OSError:
+                        pass
                     if hasattr(socket, "IPV6_V6ONLY"):
                         sock6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                    _disable_udp_connreset(sock6)
                     sock6.bind(("::1", self.listen_port))
                     sock6.settimeout(0.4)
                     self._sock6 = sock6
@@ -295,8 +334,10 @@ class SmartDnsServer:
         with self._lock:
             sock = self._sock
             sock6 = self._sock6
+            executor = self._executor
             self._sock = None
             self._sock6 = None
+            self._executor = None
             self.bound_port = None
             self.bound_port6 = None
         for s in (sock, sock6):
@@ -310,9 +351,16 @@ class SmartDnsServer:
                 th.join(timeout=2.0)
         self._thread = None
         self._thread6 = None
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
 
     def is_running(self) -> bool:
-        return self._sock is not None and not self._stop_event.is_set()
+        return bool(
+            self._sock is not None
+            and not self._stop_event.is_set()
+            and self._thread is not None
+            and self._thread.is_alive()
+        )
 
     def set_options(
         self,
@@ -334,7 +382,11 @@ class SmartDnsServer:
             return {
                 "running": self.is_running(),
                 "listen": listen_str,
-                "ipv6_listening": self._sock6 is not None,
+                "ipv6_listening": bool(
+                    self._sock6 is not None
+                    and self._thread6 is not None
+                    and self._thread6.is_alive()
+                ),
                 "filter_video_ipv6": self.filter_video_ipv6,
                 "upstreams": list(self.upstreams),
                 "custom_rules": list(self.custom_rules),
@@ -361,13 +413,18 @@ class SmartDnsServer:
                 packet, addr = sock.recvfrom(4096)
             except socket.timeout:
                 continue
-            except OSError:
-                break
-            threading.Thread(
-                target=self._handle_packet,
-                args=(sock, packet, addr),
-                daemon=True,
-            ).start()
+            except ConnectionResetError:
+                continue
+            except OSError as exc:
+                if self._stop_event.is_set() or getattr(exc, "winerror", None) in (10004, 10038):
+                    break
+                continue
+            executor = self._executor
+            if executor is not None:
+                try:
+                    executor.submit(self._handle_packet, sock, packet, addr)
+                except RuntimeError:
+                    break
 
     def _handle_packet(self, sock: socket.socket, packet: bytes, addr: tuple[str, int]) -> None:
         try:
