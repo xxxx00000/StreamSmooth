@@ -137,6 +137,7 @@ class TestDnsGuard(unittest.TestCase):
     def test_selective_aaaa_filtering(self) -> None:
         self.assertTrue(should_filter_aaaa("upos-sz-mirrorcos.bilivideo.com"))
         self.assertTrue(should_filter_aaaa("v3-web.douyinvod.com"))
+        self.assertTrue(should_filter_aaaa("v3-web.douyinvod.com.queniusy.com"))
         self.assertTrue(should_filter_aaaa("i0.hdslb.com"))
         self.assertFalse(should_filter_aaaa("www.github.com"))
         self.assertFalse(should_filter_aaaa("www.google.com"))
@@ -164,6 +165,7 @@ class TestDnsGuard(unittest.TestCase):
     def test_live_local_udp_server_blocking_and_aaaa_filter(self) -> None:
         srv = SmartDnsServer(listen_host="127.0.0.1", listen_port=0, filter_video_ipv6=True)
         port = srv.start()
+        port6 = srv.bound_port6
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             sock.settimeout(1.5)
@@ -189,13 +191,41 @@ class TestDnsGuard(unittest.TestCase):
                 self.assertEqual(txid2, 0x3344)
                 self.assertEqual(flags2 & 0x0F, 0)
                 self.assertEqual(an2, 0)
+
+                sock.sendto(
+                    build_dns_query("v3-web.douyinvod.com", qtype=65, txid=0x5566),
+                    ("127.0.0.1", port),
+                )
+                resp3, _ = sock.recvfrom(1024)
+                txid3, flags3, _, an3, _, _ = struct.unpack("!HHHHHH", resp3[:12])
+                self.assertEqual(txid3, 0x5566)
+                self.assertEqual(flags3 & 0x0F, 0)
+                self.assertEqual(an3, 0)
             finally:
                 sock.close()
+
+            expected_aaaa_filtered = 2
+            if port6:
+                sock6 = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+                sock6.settimeout(1.5)
+                try:
+                    sock6.sendto(
+                        build_dns_query("v3-web.douyinvod.com.queniusy.com", qtype=28, txid=0x7788),
+                        ("::1", port6),
+                    )
+                    resp6, _ = sock6.recvfrom(1024)
+                    txid6, flags6, _, an6, _, _ = struct.unpack("!HHHHHH", resp6[:12])
+                    self.assertEqual(txid6, 0x7788)
+                    self.assertEqual(flags6 & 0x0F, 0)
+                    self.assertEqual(an6, 0)
+                    expected_aaaa_filtered += 1
+                finally:
+                    sock6.close()
 
             status = srv.get_status()
             self.assertTrue(status["running"])
             self.assertEqual(status["stats"]["pcdn_blocked"], 1)
-            self.assertEqual(status["stats"]["aaaa_filtered"], 1)
+            self.assertEqual(status["stats"]["aaaa_filtered"], expected_aaaa_filtered)
         finally:
             srv.stop()
 
@@ -207,7 +237,9 @@ class TestDiagnosticsAndRules(unittest.TestCase):
         self.assertGreaterEqual(audit["health_score"], 0)
         self.assertLessEqual(audit["health_score"], 100)
         self.assertGreaterEqual(len(audit["gpu"]["gpus"]), 1)
-        self.assertGreaterEqual(len(audit["gpu"]["video_apps"]), 1)
+        app_names = [a["name"] for a in audit["gpu"]["video_apps"]]
+        self.assertGreaterEqual(len(app_names), 1)
+        self.assertTrue(any("WebView2" in n for n in app_names))
         self.assertTrue(audit["issues"])
 
     def test_clash_rules_generation(self) -> None:

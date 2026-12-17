@@ -40,7 +40,7 @@ DEFAULT_PCDN_PATTERNS: tuple[str, ...] = (
     "*.v1d.szbdyd.com",
 )
 
-# Official video CDN suffixes where AAAA (IPv6) can optionally be suppressed
+# Official video CDN suffixes where AAAA (IPv6) & HTTPS (QTYPE 65) can be suppressed
 # to prevent late-evening cross-province IPv6 routing or edge PCDN fallback.
 VIDEO_IPV6_FILTER_SUFFIXES: tuple[str, ...] = (
     "bilivideo.com",
@@ -48,9 +48,14 @@ VIDEO_IPV6_FILTER_SUFFIXES: tuple[str, ...] = (
     "hdslb.com",
     "douyinvod.com",
     "douyincdn.com",
+    "douyin.com",
     "bytevcloudapi.com",
     "zjcdn.com",
     "amemv.com",
+    "ixigua.com",
+    "queniusy.com",
+    "bytedns1.com",
+    "cdnhwc2.com",
 )
 
 OFFICIAL_CDN_WHITELIST_PREFIXES: tuple[str, ...] = (
@@ -209,6 +214,7 @@ class SmartDnsServer:
         filter_video_ipv6: bool = True,
         custom_rules: list[str] | None = None,
         cache_capacity: int = 1024,
+        enable_ipv6_listener: bool = True,
     ) -> None:
         self.listen_host = listen_host
         self.listen_port = listen_port
@@ -216,9 +222,12 @@ class SmartDnsServer:
         self.filter_video_ipv6 = filter_video_ipv6
         self.custom_rules: list[str] = list(custom_rules or [])
         self.cache_capacity = cache_capacity
+        self.enable_ipv6_listener = enable_ipv6_listener
 
         self._sock: socket.socket | None = None
+        self._sock6: socket.socket | None = None
         self._thread: threading.Thread | None = None
+        self._thread6: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._lock = threading.RLock()
 
@@ -235,9 +244,10 @@ class SmartDnsServer:
         }
         self._recent_events: collections.deque[dict[str, str]] = collections.deque(maxlen=60)
         self.bound_port: int | None = None
+        self.bound_port6: int | None = None
 
     def start(self) -> int:
-        """Bind UDP socket and launch background listener thread. Returns bound port."""
+        """Bind UDP sockets (IPv4 + optional IPv6 [::1]) and launch listener threads. Returns IPv4 bound port."""
         with self._lock:
             if self._sock is not None:
                 return self.bound_port or self.listen_port
@@ -248,25 +258,58 @@ class SmartDnsServer:
             self._sock = sock
             self.bound_port = sock.getsockname()[1]
             self._stop_event.clear()
-            self._thread = threading.Thread(target=self._serve_loop, name="SmartDnsServer", daemon=True)
+            self._thread = threading.Thread(
+                target=self._serve_loop,
+                args=(sock,),
+                name="SmartDnsServerV4",
+                daemon=True,
+            )
             self._thread.start()
+
+            if self.enable_ipv6_listener and self.listen_host == "127.0.0.1":
+                try:
+                    sock6 = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+                    sock6.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    if hasattr(socket, "IPV6_V6ONLY"):
+                        sock6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                    sock6.bind(("::1", self.listen_port))
+                    sock6.settimeout(0.4)
+                    self._sock6 = sock6
+                    self.bound_port6 = sock6.getsockname()[1]
+                    self._thread6 = threading.Thread(
+                        target=self._serve_loop,
+                        args=(sock6,),
+                        name="SmartDnsServerV6",
+                        daemon=True,
+                    )
+                    self._thread6.start()
+                except OSError:
+                    self._sock6 = None
+                    self.bound_port6 = None
+
             return self.bound_port
 
     def stop(self) -> None:
-        """Stop the DNS listener cleanly."""
+        """Stop IPv4 and IPv6 DNS listeners cleanly."""
         self._stop_event.set()
         with self._lock:
             sock = self._sock
+            sock6 = self._sock6
             self._sock = None
+            self._sock6 = None
             self.bound_port = None
-        if sock is not None:
-            try:
-                sock.close()
-            except OSError:
-                pass
-        if self._thread is not None and self._thread.is_alive():
-            self._thread.join(timeout=2.0)
+            self.bound_port6 = None
+        for s in (sock, sock6):
+            if s is not None:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+        for th in (self._thread, self._thread6):
+            if th is not None and th.is_alive():
+                th.join(timeout=2.0)
         self._thread = None
+        self._thread6 = None
 
     def is_running(self) -> bool:
         return self._sock is not None and not self._stop_event.is_set()
@@ -285,9 +328,13 @@ class SmartDnsServer:
 
     def get_status(self) -> dict[str, Any]:
         with self._lock:
+            listen_str = f"{self.listen_host}:{self.bound_port or self.listen_port}"
+            if self._sock6 is not None:
+                listen_str += f" + [::1]:{self.bound_port6 or self.listen_port}"
             return {
                 "running": self.is_running(),
-                "listen": f"{self.listen_host}:{self.bound_port or self.listen_port}",
+                "listen": listen_str,
+                "ipv6_listening": self._sock6 is not None,
                 "filter_video_ipv6": self.filter_video_ipv6,
                 "upstreams": list(self.upstreams),
                 "custom_rules": list(self.custom_rules),
@@ -308,11 +355,8 @@ class SmartDnsServer:
                 }
             )
 
-    def _serve_loop(self) -> None:
+    def _serve_loop(self, sock: socket.socket) -> None:
         while not self._stop_event.is_set():
-            sock = self._sock
-            if sock is None:
-                break
             try:
                 packet, addr = sock.recvfrom(4096)
             except socket.timeout:
@@ -344,8 +388,8 @@ class SmartDnsServer:
             self._safe_send(sock, resp, addr)
             return
 
-        # QTYPE 28 = AAAA; QTYPE 65 = HTTPS (can carry ipv6hint, keep forwarding or let AAAA be filtered)
-        if filter_v6 and qtype == 28 and should_filter_aaaa(qname):
+        # QTYPE 28 = AAAA, QTYPE 65 = HTTPS (carries ipv6hint/h3 that WebView2 uses to bypass AAAA filtering)
+        if filter_v6 and qtype in (28, 65) and should_filter_aaaa(qname):
             resp = build_empty_noerror_response(packet, qend)
             with self._lock:
                 self._stats["aaaa_filtered"] += 1
@@ -467,8 +511,8 @@ class SystemDnsBinder:
             raise RuntimeError("未能检测到活动的默认网络适配器")
         return json.loads(proc.stdout.strip())
 
-    def _self_test_local_dns(self) -> bool:
-        """Verify local 127.0.0.1:53 responds properly before switching Windows DNS."""
+    def _self_test_local_dns(self, test_ipv6: bool = False) -> bool:
+        """Verify local 127.0.0.1:53 (and optionally [::1]:53) responds properly before switching Windows DNS."""
         query = build_dns_query("probe.mcdn.bilivideo.cn", qtype=1)
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.settimeout(1.5)
@@ -478,11 +522,30 @@ class SystemDnsBinder:
             if len(resp) < 12:
                 return False
             _, flags, _, _, _, _ = struct.unpack("!HHHHHH", resp[:12])
-            return (flags & 0x0F) == 3  # NXDOMAIN
+            if (flags & 0x0F) != 3:
+                return False
         except OSError:
             return False
         finally:
             s.close()
+
+        if test_ipv6:
+            s6 = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+            s6.settimeout(1.5)
+            try:
+                s6.sendto(query, ("::1", 53))
+                resp6, _ = s6.recvfrom(1024)
+                if len(resp6) < 12:
+                    return False
+                _, flags6, _, _, _, _ = struct.unpack("!HHHHHH", resp6[:12])
+                if (flags6 & 0x0F) != 3:
+                    return False
+            except OSError:
+                return False
+            finally:
+                s6.close()
+
+        return True
 
     def enable(
         self,
@@ -497,9 +560,9 @@ class SystemDnsBinder:
             info = self._detect_primary_interface()
             alias = info["alias"]
 
-            # Snapshot original DNS servers (only if not already pointing exclusively to 127.0.0.1)
+            # Snapshot original DNS servers (only if not already pointing to loopback)
             v4_orig = [s for s in (info.get("v4_servers") or []) if s != "127.0.0.1"]
-            v6_orig = list(info.get("v6_servers") or [])
+            v6_orig = [s for s in (info.get("v6_servers") or []) if s != "::1"]
             upstreams = [ip for ip in v4_orig if self._is_valid_ipv4(ip) and not ip.startswith("127.")]
             for fallback in ("223.5.5.5", "119.29.29.29"):
                 if fallback not in upstreams:
@@ -510,7 +573,7 @@ class SystemDnsBinder:
                 {
                     "alias": alias,
                     "v4_servers": info.get("v4_servers") or [],
-                    "v6_servers": v6_orig,
+                    "v6_servers": info.get("v6_servers") or [],
                     "dhcp": info.get("dhcp", "Enabled"),
                 },
             )
@@ -521,6 +584,7 @@ class SystemDnsBinder:
                 upstreams=upstreams,
                 filter_video_ipv6=filter_video_ipv6,
                 custom_rules=custom_rules,
+                enable_ipv6_listener=True,
             )
             try:
                 srv.start()
@@ -529,15 +593,16 @@ class SystemDnsBinder:
                     f"无法绑定本地 53 端口（可能已有其他 DNS 服务占用，或缺少管理员权限）: {exc}"
                 ) from exc
 
-            if not self._self_test_local_dns():
+            has_v6 = srv._sock6 is not None
+            if not self._self_test_local_dns(test_ipv6=has_v6):
                 srv.stop()
                 raise RuntimeError("本地 Smart DNS 自检未通过，已中止切换系统 DNS 以防止断网")
 
             safe_alias = alias.replace("'", "''")
-            # Point IPv4 DNS to 127.0.0.1 and clear IPv6 DNS (to ::1 or reset? Clearing IPv6 DNS prevents Windows
-            # from bypassing 127.0.0.1 via router SLAAC/RDNSS fe80::x)
+            # Bind BOTH IPv4 (127.0.0.1) and IPv6 (::1) so Windows 11 cannot bypass via router fe80::* DNS
+            server_list = "@('127.0.0.1', '::1')" if has_v6 else "@('127.0.0.1')"
             ps_set = f"""
-            Set-DnsClientServerAddress -InterfaceAlias '{safe_alias}' -ServerAddresses ('127.0.0.1') -ErrorAction Stop
+            Set-DnsClientServerAddress -InterfaceAlias '{safe_alias}' -ServerAddresses {server_list} -ErrorAction Stop
             ipconfig /flushdns | Out-Null
             """
             proc = _run_ps(ps_set)
@@ -547,8 +612,13 @@ class SystemDnsBinder:
 
             self.server = srv
             self._active_alias = alias
-            self.backup_mgr.log("INFO", "DNS_GUARD_ENABLE", f"接口 {alias} 已启用 Smart DNS (IPv6视频过滤={filter_video_ipv6})")
-            return {"ok": True, "message": f"已在 {alias} 启用 PCDN 泛域名拦截守护", "status": self.get_status()}
+            mode_label = "IPv4+IPv6 双栈" if has_v6 else "IPv4"
+            self.backup_mgr.log(
+                "INFO",
+                "DNS_GUARD_ENABLE",
+                f"接口 {alias} 已启用 Smart DNS（{mode_label}，视频IPv6过滤={filter_video_ipv6}）",
+            )
+            return {"ok": True, "message": f"已在 {alias} 启用 {mode_label} PCDN 拦截守护", "status": self.get_status()}
 
     def disable(self) -> dict[str, Any]:
         with self._lock:
@@ -557,21 +627,23 @@ class SystemDnsBinder:
             if isinstance(orig, dict) and orig.get("alias"):
                 alias = orig["alias"].replace("'", "''")
                 v4 = [s for s in (orig.get("v4_servers") or []) if s != "127.0.0.1"]
-                v6 = list(orig.get("v6_servers") or [])
+                v6 = [s for s in (orig.get("v6_servers") or []) if s != "::1"]
                 dhcp = orig.get("dhcp", "Enabled")
                 cmds = []
-                if dhcp == "Enabled" and not v6:
+                if dhcp == "Enabled":
+                    # ResetServerAddresses restores both IPv4 DHCP DNS and IPv6 router RDNSS cleanly
                     cmds.append(f"Set-DnsClientServerAddress -InterfaceAlias '{alias}' -ResetServerAddresses -ErrorAction SilentlyContinue")
                 else:
-                    if v4:
-                        addrs = ",".join(f"'{x}'" for x in v4)
+                    static_all = v4 + v6
+                    if static_all:
+                        addrs = ",".join(f"'{x}'" for x in static_all)
                         cmds.append(f"Set-DnsClientServerAddress -InterfaceAlias '{alias}' -ServerAddresses @({addrs}) -ErrorAction SilentlyContinue")
                     else:
                         cmds.append(f"Set-DnsClientServerAddress -InterfaceAlias '{alias}' -ResetServerAddresses -ErrorAction SilentlyContinue")
                 cmds.append("ipconfig /flushdns | Out-Null")
                 _run_ps("; ".join(cmds))
                 self.backup_mgr.clear_backup(self.BACKUP_KEY)
-                restored_msg = f"已停止 Smart DNS 并还原 {orig['alias']} 原始 DNS"
+                restored_msg = f"已停止 Smart DNS 并还原 {orig['alias']} 原始 IPv4/IPv6 DNS"
             elif self._active_alias:
                 safe_alias = self._active_alias.replace("'", "''")
                 _run_ps(

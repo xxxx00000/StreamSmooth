@@ -112,7 +112,7 @@ class DiagnosticsEngine:
         # 1. Inspect running processes for exact executable paths (catches CentBrowser/custom installs)
         ps_procs = _run_ps_json(
             """
-            Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe' OR Name='MyDouyin.exe' OR Name='Douyin.exe' OR Name='firefox.exe' OR Name='bilibili.exe'" -ErrorAction SilentlyContinue |
+            Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe' OR Name='msedgewebview2.exe' OR Name='MyDouyin.exe' OR Name='Douyin.exe' OR Name='firefox.exe' OR Name='bilibili.exe'" -ErrorAction SilentlyContinue |
             Where-Object { $_.ExecutablePath } |
             Select-Object Name, ExecutablePath -Unique |
             ConvertTo-Json -Compress
@@ -133,7 +133,7 @@ class DiagnosticsEngine:
                         "gpu_pref": gpu_prefs_lower.get(norm.lower(), "auto"),
                     }
 
-        # 2. Scan well-known paths
+        # 2. Scan well-known paths (including newest EdgeWebView2 runtime)
         for label, raw_path in self.KNOWN_APP_CANDIDATES:
             expanded = os.path.expandvars(raw_path)
             if Path(expanded).exists():
@@ -147,6 +147,24 @@ class DiagnosticsEngine:
                         "gpu_pref": gpu_prefs_lower.get(key, "auto"),
                     }
 
+        for wv_root in (
+            os.path.expandvars(r"%PROGRAMFILES(X86)%\Microsoft\EdgeWebView\Application"),
+            os.path.expandvars(r"%PROGRAMFILES%\Microsoft\EdgeWebView\Application"),
+        ):
+            root_path = Path(wv_root)
+            if root_path.exists():
+                candidates = sorted(root_path.glob("*/msedgewebview2.exe"), reverse=True)
+                if candidates:
+                    norm = str(candidates[0])
+                    key = norm.lower()
+                    if key not in discovered:
+                        discovered[key] = {
+                            "name": self._friendly_app_label(norm),
+                            "path": norm,
+                            "running": False,
+                            "gpu_pref": gpu_prefs_lower.get(key, "auto"),
+                        }
+
         for item in discovered.values():
             pref = item["gpu_pref"]
             item["dgpu_bound"] = "GpuPreference=2" in pref
@@ -157,6 +175,8 @@ class DiagnosticsEngine:
         low = exe_path.lower()
         if "centbrowser" in low:
             return "CentBrowser (百分浏览器)"
+        if "msedgewebview2.exe" in low:
+            return "Edge WebView2 (MyDouyin 渲染内核)"
         if "msedge.exe" in low:
             return "Microsoft Edge"
         if "mydouyin" in low:
@@ -446,7 +466,13 @@ class DiagnosticsEngine:
         score = 100
 
         v4_dns = net.get("v4_dns") or []
+        v6_dns = net.get("v6_dns") or []
         dns_guard_active = v4_dns == ["127.0.0.1"]
+        ipv6_bypassing = (
+            dns_guard_active
+            and bool(net.get("has_global_ipv6"))
+            and any(addr != "::1" for addr in v6_dns)
+        )
         if not dns_guard_active:
             score -= 22
             issues.append(
@@ -456,6 +482,17 @@ class DiagnosticsEngine:
                     "detail": "B站 *.mcdn.bilivideo.cn 与抖音 PCDN 节点使用动态随机前缀，导致晚高峰拉流卡顿、无限转圈。",
                     "action_id": "enable_dns_guard",
                     "action_label": "前往开启 Smart DNS 守护",
+                }
+            )
+        elif ipv6_bypassing:
+            score -= 16
+            issues.append(
+                {
+                    "severity": "high",
+                    "title": "IPv6 DNS 仍在绕过本地 Smart DNS",
+                    "detail": "检测到网卡 IPv6 DNS 仍指向路由器（如 fe80::*），导致 MyDouyin 与浏览器绕过 127.0.0.1；请关闭后重新开启 Smart DNS 以接管 [::1]:53。",
+                    "action_id": "enable_dns_guard",
+                    "action_label": "前往重启守护",
                 }
             )
 

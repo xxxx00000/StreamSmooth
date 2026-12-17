@@ -1,4 +1,9 @@
+param(
+  [string]$OutputName = "StreamSmooth"
+)
+
 $ErrorActionPreference = "Stop"
+
 $ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $ProjectRoot
 
@@ -9,14 +14,26 @@ if ($LASTEXITCODE -ne 0) {
   exit $LASTEXITCODE
 }
 
-Write-Host "Building StreamSmooth.exe via PyInstaller..." -ForegroundColor Cyan
+$TargetName = $OutputName
+$DefaultExe = Join-Path $ProjectRoot "dist\$OutputName.exe"
+if (Test-Path $DefaultExe) {
+  try {
+    $fs = [System.IO.File]::Open($DefaultExe, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    $fs.Close()
+  } catch {
+    $TargetName = "$OutputName-v1.0.1"
+    Write-Warning "$DefaultExe is currently locked by a running process; building to dist\$TargetName.exe instead."
+  }
+}
+
+Write-Host "Building $TargetName.exe via PyInstaller..." -ForegroundColor Cyan
 
 pyinstaller `
   --noconfirm `
   --clean `
   --onefile `
   --windowed `
-  --name "StreamSmooth" `
+  --name "$TargetName" `
   --icon "assets\app_icon.ico" `
   --add-data "ui;ui" `
   --add-data "assets;assets" `
@@ -30,7 +47,7 @@ if ($LASTEXITCODE -ne 0) {
   exit $LASTEXITCODE
 }
 
-$exe = Join-Path $ProjectRoot "dist\StreamSmooth.exe"
+$exe = Join-Path $ProjectRoot "dist\$TargetName.exe"
 if (-not (Test-Path $exe)) {
   Write-Error "Expected output EXE not found: $exe"
   exit 1

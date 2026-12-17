@@ -228,9 +228,13 @@ def run_selftest(output_path: str | None = None) -> int:
 
     srv = SmartDnsServer(listen_host="127.0.0.1", listen_port=0, filter_video_ipv6=True)
     port = srv.start()
+    port6 = srv.bound_port6
     pcdn_rcode = None
+    pcdn_v6_rcode = None
     aaaa_rcode = None
     aaaa_ancount = None
+    https_rcode = None
+    https_ancount = None
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.settimeout(2.0)
@@ -245,8 +249,25 @@ def run_selftest(output_path: str | None = None) -> int:
             _, f2, _, an2, _, _ = struct.unpack("!HHHHHH", resp2[:12])
             aaaa_rcode = f2 & 0x0F
             aaaa_ancount = an2
+
+            sock.sendto(build_dns_query("v3-web.douyinvod.com", qtype=65, txid=0x7788), ("127.0.0.1", port))
+            resp3, _ = sock.recvfrom(1024)
+            _, f3, _, an3, _, _ = struct.unpack("!HHHHHH", resp3[:12])
+            https_rcode = f3 & 0x0F
+            https_ancount = an3
         finally:
             sock.close()
+
+        if port6:
+            sock6 = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+            sock6.settimeout(2.0)
+            try:
+                sock6.sendto(build_dns_query("xy111x111x111x111xy.mcdn.bilivideo.cn", qtype=1, txid=0x99AA), ("::1", port6))
+                resp6, _ = sock6.recvfrom(1024)
+                _, f6, _, _, _, _ = struct.unpack("!HHHHHH", resp6[:12])
+                pcdn_v6_rcode = f6 & 0x0F
+            finally:
+                sock6.close()
     finally:
         srv.stop()
 
@@ -271,8 +292,11 @@ def run_selftest(output_path: str | None = None) -> int:
     icon_exists = resolve_icon_path().exists()
     selftest_ok = (
         pcdn_rcode == 3
+        and (port6 is None or pcdn_v6_rcode == 3)
         and aaaa_rcode == 0
         and aaaa_ancount == 0
+        and https_rcode == 0
+        and https_ancount == 0
         and backup_preserved
         and settings_ok
         and autostart_cmd_ok
@@ -287,8 +311,11 @@ def run_selftest(output_path: str | None = None) -> int:
         "ui_exists": ui_exists,
         "icon_exists": icon_exists,
         "pcdn_rcode": pcdn_rcode,
+        "pcdn_v6_rcode": pcdn_v6_rcode,
         "aaaa_rcode": aaaa_rcode,
         "aaaa_ancount": aaaa_ancount,
+        "https_rcode": https_rcode,
+        "https_ancount": https_ancount,
         "backup_preserved": backup_preserved,
         "settings_ok": settings_ok,
         "autostart_cmd_ok": autostart_cmd_ok,
