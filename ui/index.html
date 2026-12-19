@@ -956,6 +956,7 @@
       }
     }
   </style>
+  <link rel="icon" href="/favicon.ico" />
 </head>
 <body>
   <div id="appShell" class="app-shell">
@@ -1252,6 +1253,21 @@
               <div class="list-row">
                 <div class="row-lead">
                   <div class="row-body">
+                    <div class="row-title">防火墙拦截影音软件 IPv6 出站 <span id="fwIpv6Badge" class="badge">检测中</span></div>
+                    <div class="row-desc">精准阻止 MyDouyin 与 WebView2 走 <code>2000::/3</code> 公网 IPv6 出站（保留本机 <code>::1</code> 回环），封死 HTTPDNS 裸 IPv6 跨网绕路，强制走低延迟 IPv4 商业 CDN（不影响其他软件使用 IPv6）。</div>
+                  </div>
+                </div>
+                <div class="row-actions">
+                  <label class="switch">
+                    <input type="checkbox" id="fwIpv6Switch" onchange="callSwitchAction(this, 'set_video_apps_block_ipv6')" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="list-row">
+                <div class="row-lead">
+                  <div class="row-body">
                     <div class="row-title">关闭 MT7922 / Wi-Fi 周期后台扫频 <span id="wlanScanBadge" class="badge">检测中</span></div>
                     <div class="row-desc">抑制联发科 MT7922 (RZ616) 周期扫频引发的 1~3 秒跳 Ping；需搜索并连接新 Wi-Fi 时关闭此开关即可恢复。</div>
                   </div>
@@ -1443,6 +1459,21 @@
                   </label>
                 </div>
               </div>
+
+              <div class="list-row">
+                <div class="row-lead">
+                  <div class="row-body">
+                    <div class="row-title">开机自动关闭 Wi-Fi 周期后台扫频</div>
+                    <div class="row-desc">Windows 每次重启后会自动恢复 WLAN 扫频；开启此项可在高权限自启时自动重设防跳 Ping。</div>
+                  </div>
+                </div>
+                <div class="row-actions">
+                  <label class="switch">
+                    <input type="checkbox" id="autoWlanScanBootSwitch" onchange="saveUiSetting('auto_disable_wlan_scan_on_boot', this.checked)" />
+                    <span class="switch-track"></span>
+                  </label>
+                </div>
+              </div>
             </div>
           </section>
 
@@ -1549,8 +1580,8 @@
         localStorage.setItem(THEME_KEY, validPref);
       } catch (_) {}
       syncThemeControls(resolved, validPref);
-      if (persistBackend && window.pywebview && window.pywebview.api) {
-        window.pywebview.api.save_settings({ theme: validPref }).catch(() => {});
+      if (persistBackend) {
+        callApi("save_settings", [{ theme: validPref }]).catch(() => {});
       }
     }
 
@@ -1611,11 +1642,29 @@
       }
     }
 
-    async function callApi(method, args = []) {
-      if (!window.pywebview || !window.pywebview.api) {
-        throw new Error("后端桥接未就绪");
+    function getAuthToken() {
+      const meta = document.querySelector('meta[name="ss-token"]');
+      if (meta && meta.content) return meta.content;
+      try {
+        return new URLSearchParams(window.location.search).get("token") || "";
+      } catch (_) {
+        return "";
       }
-      return await window.pywebview.api[method](...args);
+    }
+
+    async function callApi(method, args = []) {
+      const res = await fetch(`/api/${encodeURIComponent(method)}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Auth-Token": getAuthToken(),
+        },
+        body: JSON.stringify({ args }),
+      });
+      if (!res.ok) {
+        throw new Error(`API ${method} 请求失败 (${res.status})`);
+      }
+      return await res.json();
     }
 
     async function runAudit() {
@@ -1747,6 +1796,12 @@
       const qBadge = document.getElementById("quicBadge");
       qBadge.textContent = quicOff ? "已禁用" : "默认开启";
       qBadge.className = "badge " + (quicOff ? "ok" : "warn");
+
+      const fwIpv6On = Boolean(data.network?.video_ipv6_fw_blocked);
+      document.getElementById("fwIpv6Switch").checked = fwIpv6On;
+      const fwBadge = document.getElementById("fwIpv6Badge");
+      fwBadge.textContent = fwIpv6On ? `已拦截 (${data.network?.video_ipv6_fw_count || 0})` : "未启用";
+      fwBadge.className = "badge " + (fwIpv6On ? "ok" : "warn");
 
       const scanOff = !data.network?.wlan_autoconfig_enabled;
       document.getElementById("wlanScanSwitch").checked = scanOff;
@@ -1937,6 +1992,7 @@
         const st = await callApi("get_settings");
         document.getElementById("startMinSwitch").checked = Boolean(st.start_minimized);
         document.getElementById("autoDnsBootSwitch").checked = Boolean(st.auto_dns_on_boot);
+        document.getElementById("autoWlanScanBootSwitch").checked = Boolean(st.auto_disable_wlan_scan_on_boot);
         document.getElementById("filterV6Check").checked = Boolean(st.filter_video_ipv6);
         document.getElementById("customRulesInput").value = (st.custom_rules || []).join("\n");
         applyTheme(st.theme || "system", false);
@@ -2053,7 +2109,7 @@
       document.documentElement.dataset.themePref || "system"
     );
 
-    window.addEventListener("pywebviewready", async () => {
+    document.addEventListener("DOMContentLoaded", async () => {
       await loadSettingsAndAutostart();
       await loadClashRules();
       await refreshDnsStatus();

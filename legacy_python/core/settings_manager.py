@@ -12,6 +12,7 @@ from core.backup_manager import default_data_dir
 DEFAULT_SETTINGS: dict[str, Any] = {
     "start_minimized": True,
     "auto_dns_on_boot": True,
+    "auto_disable_wlan_scan_on_boot": False,
     "filter_video_ipv6": True,
     "custom_rules": [],
     "theme": "system",

@@ -44,6 +44,13 @@ def _run_ps_json(script: str, timeout: int = 12) -> Any:
         return None
 
 
+def _decode_console_bytes(data: bytes) -> str:
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("mbcs", errors="replace")
+
+
 def _run_native(cmd: list[str], timeout: int = 10) -> str:
     proc = subprocess.run(
         cmd,
@@ -51,11 +58,7 @@ def _run_native(cmd: list[str], timeout: int = 10) -> str:
         timeout=timeout,
         creationflags=CREATE_NO_WINDOW,
     )
-    # Windows netsh/ping output uses active ANSI/OEM codepage (mbcs on Chinese Win11)
-    try:
-        return proc.stdout.decode("mbcs", errors="replace")
-    except Exception:
-        return proc.stdout.decode("utf-8", errors="replace")
+    return _decode_console_bytes(proc.stdout)
 
 
 def _read_reg_value(root: int, subkey: str, name: str) -> Any:
@@ -258,6 +261,7 @@ class DiagnosticsEngine:
             $inet = Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings' -ErrorAction SilentlyContinue
             $clash = Get-Process -Name 'Clash Verge','clash-verge','mihomo' -ErrorAction SilentlyContinue | Select-Object -First 1
             $clashInstalled = (Test-Path "$env:ProgramFiles\\Clash Verge\\clash-verge.exe") -or (Test-Path "$env:LOCALAPPDATA\\Programs\\Clash Verge\\clash-verge.exe")
+            $fwRules = @(Get-NetFirewallRule -DisplayName 'StreamSmooth IPv6 Block - *' -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq 'True' })
             @{
                 alias = $alias
                 gateway = if ($route) { $route.NextHop } else { '' }
@@ -271,6 +275,8 @@ class DiagnosticsEngine:
                 proxy_server = [string]($inet.ProxyServer)
                 clash_running = ($null -ne $clash)
                 clash_installed = [bool]$clashInstalled
+                video_ipv6_fw_count = $fwRules.Count
+                video_ipv6_fw_blocked = ($fwRules.Count -gt 0)
             } | ConvertTo-Json -Depth 3 -Compress
             """
         ) or {}
@@ -320,18 +326,19 @@ class DiagnosticsEngine:
     def _parse_wlan_interfaces(raw: str) -> dict[str, Any]:
         info: dict[str, Any] = {}
         for line in raw.splitlines():
-            if ":" not in line:
+            parts = re.split(r"[:：]", line, maxsplit=1)
+            if len(parts) != 2:
                 continue
-            k, v = line.split(":", 1)
+            k, v = parts
             kl = k.strip().lower()
             val = v.strip()
             if kl in ("ssid",):
                 info["ssid"] = val
             elif kl in ("radio type", "无线电类型"):
                 info["radio"] = val
-            elif kl in ("band", "频带"):
+            elif kl in ("band", "频带", "波段"):
                 info["band"] = val
-            elif kl in ("channel", "信道"):
+            elif kl in ("channel", "信道", "通道"):
                 try:
                     info["channel"] = int(val)
                 except ValueError:
@@ -350,16 +357,17 @@ class DiagnosticsEngine:
     def _parse_tcp_global(raw: str) -> dict[str, str]:
         parsed: dict[str, str] = {}
         for line in raw.splitlines():
-            if ":" not in line:
+            parts = re.split(r"[:：]", line, maxsplit=1)
+            if len(parts) != 2:
                 continue
-            k, v = line.split(":", 1)
+            k, v = parts
             kl = k.strip().lower()
             val = v.strip().lower()
             if "receive segment coalescing" in kl or "接收段合并" in kl:
                 parsed["rsc"] = val
-            elif "pacing profile" in kl or "起搏" in kl:
+            elif "pacing profile" in kl or "节奏" in kl or "起搏" in kl:
                 parsed["pacing"] = val
-            elif "auto-tuning" in kl or "自动调谐" in kl:
+            elif "auto-tuning" in kl or "自动调节" in kl or "自动调谐" in kl:
                 parsed["autotuning"] = val
             elif "receive-side scaling" in kl or "接收方缩放" in kl:
                 parsed["rss"] = val

@@ -22,6 +22,7 @@ from core.net_optimizer import (
     generate_clash_pcdn_rules,
     set_browser_quic,
     set_tcp_low_jitter,
+    set_video_apps_block_ipv6,
     set_wlan_background_scan,
     set_wlan_power_saving,
 )
@@ -125,6 +126,9 @@ class StreamSmoothApi:
     def set_browser_quic(self, disable: bool) -> dict[str, Any]:
         return set_browser_quic(disable, self.backup_mgr)
 
+    def set_video_apps_block_ipv6(self, enable: bool) -> dict[str, Any]:
+        return set_video_apps_block_ipv6(enable, self.backup_mgr)
+
     def set_tcp_low_jitter(self, enable: bool) -> dict[str, Any]:
         return set_tcp_low_jitter(enable, self.backup_mgr)
 
@@ -166,6 +170,8 @@ class StreamSmoothApi:
             messages.append(set_wlan_power_saving(False, self.backup_mgr).get("message", ""))
         if self.backup_mgr.has_backup("browser_quic_policy"):
             messages.append(set_browser_quic(False, self.backup_mgr).get("message", ""))
+        if self.backup_mgr.has_backup("fw_block_video_ipv6") and is_admin():
+            messages.append(set_video_apps_block_ipv6(False, self.backup_mgr).get("message", ""))
         if self.backup_mgr.has_backup("tcp_global_params"):
             messages.append(set_tcp_low_jitter(False, self.backup_mgr).get("message", ""))
         if self.backup_mgr.has_backup("wlan_autoconfig"):
@@ -366,7 +372,7 @@ def run_gui_smoke(output_path: str | None = None) -> int:
                     )
                     has_shell = bool(
                         win.evaluate_js(
-                            "Boolean(document.getElementById('appShell') && document.getElementById('themeToggleBtn') && document.getElementById('themeSegmented'))"
+                            "Boolean(document.getElementById('appShell') && document.getElementById('themeToggleBtn') && document.getElementById('themeSegmented') && document.getElementById('fwIpv6Switch') && document.getElementById('autoWlanScanBootSwitch'))"
                         )
                     )
                     if "mcdn.bilivideo.cn" in clash_text and has_shell:
@@ -516,11 +522,20 @@ def main() -> int:
     if is_autostart_boot:
         def _boot_auto_dns() -> None:
             st = api.settings_mgr.load()
-            if st.get("auto_dns_on_boot") and is_admin():
+            if not is_admin():
+                return
+            if st.get("auto_dns_on_boot"):
                 api.enable_dns_guard(
                     filter_video_ipv6=bool(st.get("filter_video_ipv6", True)),
                     custom_rules=list(st.get("custom_rules") or []),
                 )
+            if st.get("auto_disable_wlan_scan_on_boot"):
+                try:
+                    alias = str(DiagnosticsEngine().get_network_status().get("alias") or "")
+                    if alias:
+                        set_wlan_background_scan(True, alias, api.backup_mgr)
+                except Exception:
+                    pass
 
         threading.Thread(target=_boot_auto_dns, daemon=True).start()
 

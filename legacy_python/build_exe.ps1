@@ -21,7 +21,7 @@ if (Test-Path $DefaultExe) {
     $fs = [System.IO.File]::Open($DefaultExe, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
     $fs.Close()
   } catch {
-    $TargetName = "$OutputName-v1.0.2"
+    $TargetName = "$OutputName-v1.0.4"
     Write-Warning "$DefaultExe is currently locked by a running process; building to dist\$TargetName.exe instead."
   }
 }

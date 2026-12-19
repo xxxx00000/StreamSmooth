@@ -74,13 +74,21 @@ VIDEO_IPV6_FILTER_SUFFIXES: tuple[str, ...] = (
     "douyinvod.com",
     "douyincdn.com",
     "douyin.com",
+    "douyinpic.com",
     "bytevcloudapi.com",
+    "bytefcdn.com",
+    "byteimg.com",
     "zjcdn.com",
+    "zjbyte.net",
     "amemv.com",
     "ixigua.com",
     "queniusy.com",
     "bytedns1.com",
     "cdnhwc2.com",
+    "toutiaovod.com",
+    "bdurl.net",
+    "snssdk.com",
+    "volces.com",
 )
 
 OFFICIAL_CDN_WHITELIST_PREFIXES: tuple[str, ...] = (

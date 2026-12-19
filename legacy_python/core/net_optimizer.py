@@ -2,19 +2,36 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import winreg
+from pathlib import Path
 from typing import Any
 
 from core.backup_manager import BackupManager
 from core.diagnostics import DiagnosticsEngine, is_admin
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+FW_IPV6_RULE_PREFIX = "StreamSmooth IPv6 Block - "
+VIDEO_CLIENT_FILENAMES: tuple[str, ...] = (
+    "mydouyin.exe",
+    "douyin.exe",
+    "msedgewebview2.exe",
+    "bilibili.exe",
+    "哔哩哔哩.exe",
+)
 
 QUIC_POLICY_KEYS: tuple[tuple[str, str], ...] = (
     ("Chrome/CentBrowser", r"SOFTWARE\Policies\Google\Chrome"),
     ("Microsoft Edge", r"SOFTWARE\Policies\Microsoft\Edge"),
 )
+
+
+def _decode_console_bytes(data: bytes) -> str:
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("mbcs", errors="replace")
 
 
 def _run_cmd(cmd: list[str], timeout: int = 12) -> tuple[int, str, str]:
@@ -24,8 +41,8 @@ def _run_cmd(cmd: list[str], timeout: int = 12) -> tuple[int, str, str]:
         timeout=timeout,
         creationflags=CREATE_NO_WINDOW,
     )
-    out = proc.stdout.decode("mbcs", errors="replace").strip()
-    err = proc.stderr.decode("mbcs", errors="replace").strip()
+    out = _decode_console_bytes(proc.stdout).strip()
+    err = _decode_console_bytes(proc.stderr).strip()
     return proc.returncode, out, err
 
 
@@ -172,6 +189,114 @@ def set_wlan_power_saving(disable_saving: bool, backup_mgr: BackupManager) -> di
     backup_mgr.clear_backup(backup_key)
     backup_mgr.log("INFO", "WLAN_POWER_RESTORE", f"已还原无线电源策略索引={val}")
     return {"ok": True, "message": "已还原无线网卡电源策略"}
+
+
+def select_video_client_paths(video_apps: list[dict[str, Any]]) -> list[str]:
+    """Select video client and WebView2 executable paths while excluding general browsers."""
+    selected: list[str] = []
+    seen: set[str] = set()
+    for app in video_apps:
+        raw_path = str(app.get("path") or "").strip()
+        if not raw_path:
+            continue
+        norm = str(Path(raw_path))
+        fname = Path(norm).name.lower()
+        key = norm.lower()
+        if fname in VIDEO_CLIENT_FILENAMES and key not in seen:
+            seen.add(key)
+            selected.append(norm)
+    return selected
+
+
+def _run_ps_utf8(script: str, timeout: int = 15) -> tuple[int, str, str]:
+    wrapped = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; " + script
+    proc = subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", wrapped],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        creationflags=CREATE_NO_WINDOW,
+    )
+    return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+
+
+def get_video_ipv6_firewall_status() -> dict[str, Any]:
+    """Read-only check for active StreamSmooth outbound IPv6 block rules."""
+    ps = (
+        f"$rules = @(Get-NetFirewallRule -DisplayName '{FW_IPV6_RULE_PREFIX}*' -ErrorAction SilentlyContinue "
+        "| Where-Object { $_.Enabled -eq 'True' } | Select-Object -ExpandProperty DisplayName); "
+        "@{ count = $rules.Count; rules = $rules } | ConvertTo-Json -Compress"
+    )
+    rc, out, _ = _run_ps_utf8(ps)
+    if rc != 0 or not out:
+        return {"enabled": False, "rule_count": 0, "rules": []}
+    try:
+        data = json.loads(out)
+        rules = data.get("rules") or []
+        if isinstance(rules, str):
+            rules = [rules]
+        cnt = int(data.get("count") or len(rules))
+        return {"enabled": cnt > 0, "rule_count": cnt, "rules": rules}
+    except (json.JSONDecodeError, ValueError, TypeError):
+        return {"enabled": False, "rule_count": 0, "rules": []}
+
+
+def set_video_apps_block_ipv6(
+    enable: bool,
+    backup_mgr: BackupManager,
+    app_paths: list[str] | None = None,
+) -> dict[str, Any]:
+    """Create or remove Windows Firewall outbound ::/0 block rules for video clients only."""
+    if not is_admin():
+        return {"ok": False, "message": "配置防火墙拦截规则需要管理员权限，请点击顶部「提权重启」"}
+
+    backup_key = "fw_block_video_ipv6"
+    clear_cmd = (
+        f"Get-NetFirewallRule -DisplayName '{FW_IPV6_RULE_PREFIX}*' -ErrorAction SilentlyContinue "
+        "| Remove-NetFirewallRule -ErrorAction SilentlyContinue"
+    )
+
+    if not enable:
+        _run_ps_utf8(clear_cmd)
+        backup_mgr.clear_backup(backup_key)
+        backup_mgr.log("INFO", "FW_VIDEO_IPV6_BLOCK_OFF", "已移除影音软件防火墙 IPv6 出站拦截规则")
+        return {"ok": True, "message": "已移除影音软件防火墙 IPv6 拦截规则"}
+
+    targets = (
+        [str(Path(p)) for p in app_paths if p]
+        if app_paths is not None
+        else select_video_client_paths(DiagnosticsEngine().detect_video_apps())
+    )
+    if not targets:
+        return {"ok": False, "message": "未检测到 MyDouyin / WebView2 / B站客户端路径"}
+
+    backup_mgr.save_original(backup_key, {"rules_prefix": FW_IPV6_RULE_PREFIX})
+
+    cmds = [clear_cmd]
+    names: list[str] = []
+    for path in targets:
+        p = Path(path)
+        stem = p.stem
+        names.append(p.name)
+        rule_name = f"{FW_IPV6_RULE_PREFIX}{stem}".replace("'", "''")
+        safe_path = str(p).replace("'", "''")
+        cmds.append(
+            f"New-NetFirewallRule -DisplayName '{rule_name}' -Direction Outbound -Action Block "
+            f"-Program '{safe_path}' -RemoteAddress '2000::/3' -Profile Any -Enabled True -ErrorAction Stop | Out-Null"
+        )
+
+    rc, out, err = _run_ps_utf8("; ".join(cmds), timeout=20)
+    if rc != 0:
+        return {"ok": False, "message": f"创建防火墙规则失败: {err or out}"}
+
+    joined = "、".join(names)
+    backup_mgr.log("INFO", "FW_VIDEO_IPV6_BLOCK_ON", f"已为 {joined} 启用防火墙 IPv6 出站拦截")
+    return {
+        "ok": True,
+        "message": f"已为 {len(targets)} 个影音组件（{joined}）启用防火墙级 IPv6 出站拦截，强制走本地 IPv4 商业 CDN（不影响其他软件 IPv6）",
+    }
 
 
 def generate_clash_pcdn_rules() -> str:

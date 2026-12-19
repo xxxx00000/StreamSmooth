@@ -5,9 +5,10 @@ __pycache__/
 *.pyo
 .pytest_cache/
 
-# PyInstaller build artifacts
+# PyInstaller / Rust build artifacts
 build/
 dist/
+target/
 *.spec
 
 # Runtime logs & local user snapshots

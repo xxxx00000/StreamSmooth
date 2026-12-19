@@ -27,7 +27,7 @@ from core.dns_guard import (
     parse_dns_question,
     should_filter_aaaa,
 )
-from core.net_optimizer import generate_clash_pcdn_rules
+from core.net_optimizer import generate_clash_pcdn_rules, select_video_client_paths
 from core.settings_manager import DEFAULT_SETTINGS, SettingsManager
 
 
@@ -64,11 +64,13 @@ class TestSettingsAndAutostart(unittest.TestCase):
             self.assertEqual(initial["theme"], "system")
             self.assertTrue(initial["start_minimized"])
 
-            updated = sm.update({"theme": "light"})
+            updated = sm.update({"theme": "light", "auto_disable_wlan_scan_on_boot": True})
             self.assertEqual(updated["theme"], "light")
+            self.assertTrue(updated["auto_disable_wlan_scan_on_boot"])
 
             reloaded = SettingsManager(base_dir=tmp).load()
             self.assertEqual(reloaded["theme"], "light")
+            self.assertTrue(reloaded["auto_disable_wlan_scan_on_boot"])
 
             invalid = sm.update({"theme": "neon_purple"})
             self.assertEqual(invalid["theme"], "system")
@@ -138,6 +140,11 @@ class TestDnsGuard(unittest.TestCase):
         self.assertTrue(should_filter_aaaa("upos-sz-mirrorcos.bilivideo.com"))
         self.assertTrue(should_filter_aaaa("v3-web.douyinvod.com"))
         self.assertTrue(should_filter_aaaa("v3-web.douyinvod.com.queniusy.com"))
+        self.assertTrue(should_filter_aaaa("v5.toutiaovod.com"))
+        self.assertTrue(should_filter_aaaa("p3.douyinpic.com"))
+        self.assertTrue(should_filter_aaaa("sf1.bytefcdn.com"))
+        self.assertTrue(should_filter_aaaa("pull.zjbyte.net"))
+        self.assertTrue(should_filter_aaaa("log.snssdk.com"))
         self.assertTrue(should_filter_aaaa("i0.hdslb.com"))
         self.assertFalse(should_filter_aaaa("www.github.com"))
         self.assertFalse(should_filter_aaaa("www.google.com"))
@@ -295,6 +302,56 @@ class TestDiagnosticsAndRules(unittest.TestCase):
         self.assertGreaterEqual(len(app_names), 1)
         self.assertTrue(any("WebView2" in n for n in app_names))
         self.assertTrue(audit["issues"])
+        self.assertIsInstance(audit["network"].get("video_ipv6_fw_blocked"), bool)
+
+    def test_select_video_client_paths_excludes_general_browsers(self) -> None:
+        sample = [
+            {"name": "MyDouyin 客户端", "path": r"C:\Apps\MyDouyin.exe"},
+            {"name": "Edge WebView2", "path": r"C:\Apps\msedgewebview2.exe"},
+            {"name": "Google Chrome", "path": r"C:\Apps\chrome.exe"},
+            {"name": "Microsoft Edge", "path": r"C:\Apps\msedge.exe"},
+            {"name": "哔哩哔哩", "path": r"C:\Apps\bilibili.exe"},
+        ]
+        picked = select_video_client_paths(sample)
+        self.assertIn(r"C:\Apps\MyDouyin.exe", picked)
+        self.assertIn(r"C:\Apps\msedgewebview2.exe", picked)
+        self.assertIn(r"C:\Apps\bilibili.exe", picked)
+        self.assertNotIn(r"C:\Apps\chrome.exe", picked)
+        self.assertNotIn(r"C:\Apps\msedge.exe", picked)
+
+    def test_chinese_utf8_netsh_parsers(self) -> None:
+        tcp_sample = (
+            "TCP 全局参数\n"
+            "接收方缩放状态          : enabled\n"
+            "接收窗口自动调节级别    : normal\n"
+            "接收段合并状态          : disabled\n"
+            "节奏配置文件            : always\n"
+        )
+        tcp_parsed = DiagnosticsEngine._parse_tcp_global(tcp_sample)
+        self.assertEqual(tcp_parsed["rss"], "enabled")
+        self.assertEqual(tcp_parsed["autotuning"], "normal")
+        self.assertEqual(tcp_parsed["rsc"], "disabled")
+        self.assertEqual(tcp_parsed["pacing"], "always")
+
+        wlan_sample = (
+            "    波段                   : 5 GHz\n"
+            "    通道                   : 52\n"
+            "    信号                   : 80%\n"
+            "    接收速率(Mbps)         : 2402\n"
+            "    传输速率 (Mbps)        : 2402\n"
+        )
+        wlan_parsed = DiagnosticsEngine._parse_wlan_interfaces(wlan_sample)
+        self.assertEqual(wlan_parsed["band"], "5 GHz")
+        self.assertEqual(wlan_parsed["channel"], 52)
+        self.assertEqual(wlan_parsed["signal"], "80%")
+        self.assertEqual(wlan_parsed["rx_mbps"], "2402")
+        self.assertEqual(wlan_parsed["tx_mbps"], "2402")
+
+        live_net = DiagnosticsEngine().get_network_status()
+        self.assertIn("rsc", live_net["tcp"])
+        self.assertIn("pacing", live_net["tcp"])
+        self.assertIn("band", live_net["wlan"])
+        self.assertIn("channel", live_net["wlan"])
 
     def test_clash_rules_generation(self) -> None:
         rules = generate_clash_pcdn_rules()
