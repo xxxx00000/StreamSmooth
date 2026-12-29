@@ -250,6 +250,9 @@ impl AppCore {
                 "backups": self.backup_mgr.get_all_backups(),
                 "logs": self.backup_mgr.get_logs(120),
             }),
+            "sync_webview2_optimizations" => {
+                net_optimizer::sync_webview2_optimizations(&self.backup_mgr)
+            }
             "restore_all" => self.restore_all(),
             "relaunch_as_admin" => {
                 if is_admin() {

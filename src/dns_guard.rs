@@ -456,14 +456,79 @@ struct DnsJob {
     addr: SocketAddr,
 }
 
-fn forward_race(query: &[u8], upstreams: &[String]) -> Option<Vec<u8>> {
-    let targets: Vec<String> = upstreams.iter().take(3).cloned().collect();
-    if targets.is_empty() {
+/// Return true for RFC1918 private, link-local, or loopback IPv4 addresses (e.g. LAN routers like 192.168.5.1).
+pub fn is_private_lan_ipv4(ip: &str) -> bool {
+    let Ok(addr) = ip.parse::<Ipv4Addr>() else {
+        return false;
+    };
+    addr.is_private() || addr.is_link_local() || addr.is_loopback()
+}
+
+/// Return true for single-label hostnames or local/router domains that should query the LAN router first.
+pub fn is_local_lan_domain(qname: &str) -> bool {
+    let host = qname.trim().trim_end_matches('.').to_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+    if !host.contains('.') {
+        return true;
+    }
+    const LAN_SUFFIXES: &[&str] = &[
+        "local",
+        "lan",
+        "home",
+        "home.arpa",
+        "internal",
+        "localdomain",
+        "miwifi.com",
+        "tplogin.cn",
+        "melogin.cn",
+        "falogin.cn",
+        "tendawifi.com",
+        "router.asus.com",
+    ];
+    LAN_SUFFIXES
+        .iter()
+        .any(|s| host == *s || host.ends_with(&format!(".{}", s)))
+}
+
+/// Partition valid non-loopback IPv4 DNS servers into `(public_upstreams, lan_upstreams)`.
+/// Always ensures `223.5.5.5` and `119.29.29.29` are included in `public_upstreams`.
+pub fn partition_upstreams(raw: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut public = Vec::new();
+    let mut lan = Vec::new();
+    for ip in raw {
+        let Ok(addr) = ip.parse::<Ipv4Addr>() else {
+            continue;
+        };
+        if addr.is_loopback() {
+            continue;
+        }
+        if addr.is_private() || addr.is_link_local() {
+            if !lan.iter().any(|x: &String| x == ip) {
+                lan.push(ip.clone());
+            }
+        } else if !public.iter().any(|x: &String| x == ip) {
+            public.push(ip.clone());
+        }
+    }
+    for fb in ["223.5.5.5", "119.29.29.29"] {
+        if !public.iter().any(|x| x == fb) {
+            public.push(fb.to_string());
+        }
+    }
+    (public, lan)
+}
+
+fn race_upstream_group(query: &[u8], targets: &[String], timeout_ms: u64) -> Option<Vec<u8>> {
+    let batch: Vec<String> = targets.iter().take(3).cloned().collect();
+    if batch.is_empty() {
         return None;
     }
+    let count = batch.len();
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     let done = Arc::new(AtomicBool::new(false));
-    for up in targets {
+    for up in batch {
         let q = query.to_vec();
         let tx = tx.clone();
         let done = done.clone();
@@ -474,7 +539,7 @@ fn forward_race(query: &[u8], upstreams: &[String]) -> Option<Vec<u8>> {
             let Ok(sock) = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)) else {
                 return;
             };
-            let _ = sock.set_read_timeout(Some(Duration::from_millis(1800)));
+            let _ = sock.set_read_timeout(Some(Duration::from_millis(timeout_ms)));
             let _ = sock.set_write_timeout(Some(Duration::from_millis(800)));
             let dest = SocketAddr::V4(SocketAddrV4::new(ip, 53));
             if sock.send_to(&q, dest).is_err() {
@@ -482,14 +547,57 @@ fn forward_race(query: &[u8], upstreams: &[String]) -> Option<Vec<u8>> {
             }
             let mut buf = [0u8; 4096];
             if let Ok((n, _)) = sock.recv_from(&mut buf) {
-                if n >= 12 && !done.swap(true, Ordering::SeqCst) {
+                if n >= 12 && !done.load(Ordering::Acquire) {
+                    let rcode = u16::from_be_bytes([buf[2], buf[3]]) & 0x0F;
+                    if rcode == 0 || rcode == 3 {
+                        done.store(true, Ordering::Release);
+                    }
                     let _ = tx.send(buf[..n].to_vec());
                 }
             }
         });
     }
     drop(tx);
-    rx.recv_timeout(Duration::from_millis(2000)).ok()
+
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let mut fallback: Option<Vec<u8>> = None;
+    for _ in 0..count {
+        let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        match rx.recv_timeout(rem) {
+            Ok(resp) if resp.len() >= 12 => {
+                let rcode = u16::from_be_bytes([resp[2], resp[3]]) & 0x0F;
+                if rcode == 0 || rcode == 3 {
+                    return Some(resp);
+                }
+                if fallback.is_none() {
+                    fallback = Some(resp);
+                }
+            }
+            _ => break,
+        }
+    }
+    fallback
+}
+
+fn forward_race(query: &[u8], qname: &str, upstreams: &[String]) -> Option<Vec<u8>> {
+    let (public, lan) = partition_upstreams(upstreams);
+    if is_local_lan_domain(qname) && !lan.is_empty() {
+        if let Some(resp) = race_upstream_group(query, &lan, 800) {
+            return Some(resp);
+        }
+        return race_upstream_group(query, &public, 1500);
+    }
+    // Public & video CDN domains: race public EDNS-capable DNS first so the 3ms LAN router
+    // cannot hijack resolution with a single congested ISP node IP.
+    if let Some(resp) = race_upstream_group(query, &public, 1600) {
+        return Some(resp);
+    }
+    if !lan.is_empty() {
+        return race_upstream_group(query, &lan, 1000);
+    }
+    None
 }
 
 fn handle_job(state: &SharedState, job: DnsJob) {
@@ -545,7 +653,7 @@ fn handle_job(state: &SharedState, job: DnsJob) {
         return;
     }
 
-    match forward_race(&job.packet, &upstreams) {
+    match forward_race(&job.packet, &q.qname, &upstreams) {
         Some(upstream_resp) if upstream_resp.len() >= 12 => {
             state
                 .cache
@@ -979,16 +1087,25 @@ $dhcp = (Get-NetIPInterface -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAct
             .unwrap_or("Enabled")
             .to_string();
 
-        let mut upstreams: Vec<String> = v4_servers
-            .iter()
-            .filter(|ip| ip.parse::<Ipv4Addr>().is_ok() && !ip.starts_with("127."))
-            .cloned()
-            .collect();
-        for fb in ["223.5.5.5", "119.29.29.29"] {
-            if !upstreams.iter().any(|x| x == fb) {
-                upstreams.push(fb.to_string());
+        // Put EDNS-capable public DNS first; keep private LAN router DNS strictly as fallback / LAN-domain resolver.
+        let mut upstreams: Vec<String> = vec!["223.5.5.5".to_string(), "119.29.29.29".to_string()];
+        let mut lan_dns: Vec<String> = Vec::new();
+        for ip in &v4_servers {
+            let Ok(addr) = ip.parse::<Ipv4Addr>() else {
+                continue;
+            };
+            if addr.is_loopback() {
+                continue;
+            }
+            if is_private_lan_ipv4(ip) {
+                if !lan_dns.iter().any(|x| x == ip) {
+                    lan_dns.push(ip.clone());
+                }
+            } else if !upstreams.iter().any(|x| x == ip) {
+                upstreams.push(ip.clone());
             }
         }
+        upstreams.extend(lan_dns);
 
         self.backup_mgr.save_original(
             DNS_BACKUP_KEY,

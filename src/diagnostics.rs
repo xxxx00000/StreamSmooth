@@ -76,6 +76,98 @@ pub fn friendly_app_label(exe_path: &str, fallback: Option<&str>) -> String {
     }
 }
 
+/// Parse a dot-separated version folder name into numeric components (e.g. "159.0.4402.78" -> [159, 0, 4402, 78]).
+pub fn parse_version_tuple(name: &str) -> Vec<u32> {
+    let parts: Vec<u32> = name
+        .trim()
+        .split('.')
+        .filter_map(|p| p.parse::<u32>().ok())
+        .collect();
+    if parts.is_empty() {
+        vec![0]
+    } else {
+        parts
+    }
+}
+
+/// Find the newest installed Edge WebView2 `msedgewebview2.exe` using numeric version comparison.
+pub fn find_newest_webview2_path() -> Option<String> {
+    let mut best: Option<(Vec<u32>, PathBuf)> = None;
+    for root_raw in [
+        "%PROGRAMFILES(X86)%\\Microsoft\\EdgeWebView\\Application",
+        "%PROGRAMFILES%\\Microsoft\\EdgeWebView\\Application",
+    ] {
+        let root = PathBuf::from(expand_env_vars(root_raw));
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.filter_map(|e| e.ok()) {
+            let dir_name = entry.file_name().to_string_lossy().into_owned();
+            if !dir_name.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+                continue;
+            }
+            let exe = entry.path().join("msedgewebview2.exe");
+            if exe.exists() {
+                let ver = parse_version_tuple(&dir_name);
+                let replace = match &best {
+                    None => true,
+                    Some((bv, _)) => ver > *bv,
+                };
+                if replace {
+                    best = Some((ver, exe));
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p.to_string_lossy().into_owned())
+}
+
+/// Parse interface name and connection state from `netsh wlan show interfaces` (EN + ZH UTF-8).
+pub fn parse_wlan_connected_state(raw: &str) -> (Option<String>, bool) {
+    let mut iface: Option<String> = None;
+    let mut connected = false;
+    for line in raw.lines() {
+        let Some((k, v)) = split_kv_colon(line) else {
+            continue;
+        };
+        let kl = k.trim().to_lowercase();
+        let val = v.trim();
+        let vl = val.to_lowercase();
+        if (kl == "name" || kl == "名称") && iface.is_none() && !val.is_empty() {
+            iface = Some(val.to_string());
+        } else if kl == "state" || kl == "状态" {
+            if vl == "connected" || vl == "已连接" {
+                connected = true;
+            } else if vl.contains("disconnected") || vl.contains("已断开") {
+                connected = false;
+            }
+        }
+    }
+    (iface, connected)
+}
+
+/// Return `Some((iface_name, gateway))` only when WLAN is connected and a default IPv4 gateway exists.
+pub fn is_wlan_connected_with_gateway() -> Option<(String, String)> {
+    let (_, wlan_raw, _) = run_cmd("netsh", &["wlan", "show", "interfaces"]);
+    let (iface_opt, connected) = parse_wlan_connected_state(&wlan_raw);
+    if !connected {
+        return None;
+    }
+    let iface = iface_opt?;
+    let ps = r#"
+$r = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1
+if ($r -and $r.NextHop) { @{ gateway = [string]$r.NextHop } | ConvertTo-Json -Compress }
+"#;
+    let gw = run_ps_json(ps)
+        .and_then(|v| v.get("gateway").and_then(|x| x.as_str()).map(String::from))
+        .unwrap_or_default();
+    if gw.is_empty() {
+        None
+    } else {
+        Some((iface, gw))
+    }
+}
+
 pub fn detect_video_apps() -> Vec<Value> {
     let mut discovered: BTreeMap<String, Value> = BTreeMap::new();
     let gpu_prefs: BTreeMap<String, String> = reg_enum_string_values(
@@ -144,38 +236,22 @@ ConvertTo-Json -Compress
         }
     }
 
-    // 3. Newest Edge WebView2 runtime
-    for root_raw in [
-        "%PROGRAMFILES(X86)%\\Microsoft\\EdgeWebView\\Application",
-        "%PROGRAMFILES%\\Microsoft\\EdgeWebView\\Application",
-    ] {
-        let root = PathBuf::from(expand_env_vars(root_raw));
-        if let Ok(entries) = std::fs::read_dir(&root) {
-            let mut candidates: Vec<PathBuf> = entries
-                .filter_map(|e| e.ok())
-                .map(|e| e.path().join("msedgewebview2.exe"))
-                .filter(|p| p.exists())
-                .collect();
-            candidates.sort();
-            candidates.reverse();
-            if let Some(best) = candidates.first() {
-                let s = best.to_string_lossy().into_owned();
-                let key = s.to_lowercase();
-                if !discovered.contains_key(&key) {
-                    let pref = gpu_prefs.get(&key).cloned().unwrap_or_else(|| "auto".into());
-                    let dgpu_bound = pref.contains("GpuPreference=2");
-                    discovered.insert(
-                        key,
-                        json!({
-                            "name": friendly_app_label(&s, None),
-                            "path": s,
-                            "running": false,
-                            "gpu_pref": pref,
-                            "dgpu_bound": dgpu_bound,
-                        }),
-                    );
-                }
-            }
+    // 3. Newest Edge WebView2 runtime (numeric version order)
+    if let Some(s) = find_newest_webview2_path() {
+        let key = s.to_lowercase();
+        if !discovered.contains_key(&key) {
+            let pref = gpu_prefs.get(&key).cloned().unwrap_or_else(|| "auto".into());
+            let dgpu_bound = pref.contains("GpuPreference=2");
+            discovered.insert(
+                key,
+                json!({
+                    "name": friendly_app_label(&s, None),
+                    "path": s,
+                    "running": false,
+                    "gpu_pref": pref,
+                    "dgpu_bound": dgpu_bound,
+                }),
+            );
         }
     }
 
@@ -357,6 +433,7 @@ $inet = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Intern
 $clash = Get-Process -Name 'Clash Verge','clash-verge','mihomo' -ErrorAction SilentlyContinue | Select-Object -First 1
 $clashInstalled = (Test-Path "$env:ProgramFiles\Clash Verge\clash-verge.exe") -or (Test-Path "$env:LOCALAPPDATA\Programs\Clash Verge\clash-verge.exe")
 $fwRules = @(Get-NetFirewallRule -DisplayName 'StreamSmooth IPv6 Block - *' -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq 'True' })
+$fwProgs = @($fwRules | ForEach-Object { ($_ | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue).Program } | Where-Object { $_ })
 @{
   alias = $alias
   gateway = if ($route) { $route.NextHop } else { '' }
@@ -372,6 +449,7 @@ $fwRules = @(Get-NetFirewallRule -DisplayName 'StreamSmooth IPv6 Block - *' -Err
   clash_installed = [bool]$clashInstalled
   video_ipv6_fw_count = $fwRules.Count
   video_ipv6_fw_blocked = ($fwRules.Count -gt 0)
+  video_ipv6_fw_programs = @($fwProgs)
 } | ConvertTo-Json -Depth 3 -Compress
 "#;
     let mut net_map = match run_ps_json(ps) {
@@ -428,6 +506,26 @@ $fwRules = @(Get-NetFirewallRule -DisplayName 'StreamSmooth IPv6 Block - *' -Err
     let channel = wlan_info.get("channel").and_then(|v| v.as_i64());
     let is_dfs = matches!(channel, Some(ch) if (52..=144).contains(&ch));
 
+    let fw_blocked = net_map
+        .get("video_ipv6_fw_blocked")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let fw_progs: Vec<String> = net_map
+        .get("video_ipv6_fw_programs")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let newest_wv2 = find_newest_webview2_path();
+    let fw_stale = fw_blocked
+        && (fw_progs.iter().any(|p| !Path::new(p).exists())
+            || newest_wv2.as_ref().map_or(false, |nw| {
+                !fw_progs.iter().any(|p| p.eq_ignore_ascii_case(nw))
+            }));
+
     net_map.insert("wlan".into(), Value::Object(wlan_info));
     net_map.insert("is_mt7922".into(), json!(is_mt7922));
     net_map.insert("is_dfs_channel".into(), json!(is_dfs));
@@ -436,6 +534,7 @@ $fwRules = @(Get-NetFirewallRule -DisplayName 'StreamSmooth IPv6 Block - *' -Err
     net_map.insert("tcp".into(), Value::Object(tcp_info));
     net_map.insert("chrome_quic_disabled".into(), json!(chrome_quic == Some(0)));
     net_map.insert("edge_quic_disabled".into(), json!(edge_quic == Some(0)));
+    net_map.insert("video_ipv6_fw_stale".into(), json!(fw_stale));
     Value::Object(net_map)
 }
 
@@ -712,6 +811,21 @@ pub fn run_full_audit() -> Value {
             "detail": "国内宽带对持续大流量 UDP 常有 QoS 限速或路由器 NAT 抖动，禁用 QUIC 回退 TCP HTTP/2 更稳定。",
             "action_id": "disable_quic",
             "action_label": "禁用浏览器 QUIC",
+        }));
+    }
+
+    if net
+        .get("video_ipv6_fw_stale")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        score -= 8;
+        issues.push(json!({
+            "severity": "high",
+            "title": "Edge WebView2 已自动升级，IPv6 防火墙拦截规则路径已过期",
+            "detail": "旧规则仍绑定已删除的旧版本 msedgewebview2.exe；请在「网络与显卡」重新开关一次防火墙拦截，或重启 StreamSmooth 自动同步最新路径。",
+            "action_id": "tcp_tuning",
+            "action_label": "前往刷新防火墙规则",
         }));
     }
 

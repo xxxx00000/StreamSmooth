@@ -1,13 +1,16 @@
 //! Network protocol stack, browser QUIC policy, firewall IPv6 block, Wi-Fi jitter, and Clash rules.
 
 use crate::backup::BackupManager;
-use crate::diagnostics::{detect_video_apps, get_network_status};
+use crate::diagnostics::{detect_video_apps, get_network_status, is_wlan_connected_with_gateway, parse_wlan_connected_state};
 use crate::util::{
     is_admin, ps_escape, reg_delete_value, reg_read_dword, reg_write_dword, run_cmd, run_ps,
+    run_ps_json,
 };
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE;
 
 pub const FW_IPV6_RULE_PREFIX: &str = "StreamSmooth IPv6 Block - ";
@@ -379,6 +382,190 @@ pub fn set_video_apps_block_ipv6(
     json!({
         "ok": true,
         "message": format!("已为 {} 个影音组件（{}）启用防火墙级 IPv6 出站拦截，强制走本地 IPv4 商业 CDN（不影响其他软件 IPv6）", targets.len(), joined),
+    })
+}
+
+/// Query enabled `StreamSmooth IPv6 Block - *` firewall rules' executable `-Program` paths.
+pub fn get_active_ipv6_fw_programs() -> Vec<String> {
+    let ps = format!(
+        "$r = @(Get-NetFirewallRule -DisplayName '{}*' -ErrorAction SilentlyContinue | Where-Object {{ $_.Enabled -eq 'True' }} | ForEach-Object {{ ($_ | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue).Program }} | Where-Object {{ $_ }}); @{{ programs = @($r) }} | ConvertTo-Json -Compress",
+        FW_IPV6_RULE_PREFIX
+    );
+    run_ps_json(&ps)
+        .and_then(|v| {
+            v.get("programs").and_then(|a| a.as_array()).map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
+}
+
+/// Return true if active firewall rule program paths differ from desired video client paths or contain dead paths.
+pub fn fw_programs_need_refresh(existing: &[String], desired: &[String]) -> bool {
+    if desired.is_empty() {
+        return false;
+    }
+    if existing.iter().any(|p| !Path::new(p).exists()) {
+        return true;
+    }
+    if desired
+        .iter()
+        .any(|d| !existing.iter().any(|e| e.eq_ignore_ascii_case(d)))
+    {
+        return true;
+    }
+    existing
+        .iter()
+        .any(|e| !desired.iter().any(|d| d.eq_ignore_ascii_case(e)))
+}
+
+/// Restore WLAN autoconfig scanning on exit/shutdown/sleep if currently managed by StreamSmooth.
+pub fn restore_wlan_autoconfig_if_managed(backup_mgr: &BackupManager) {
+    if !is_admin() || !backup_mgr.has_backup("wlan_autoconfig") {
+        return;
+    }
+    let iface = backup_mgr
+        .get_original("wlan_autoconfig")
+        .and_then(|v| {
+            v.get("interface")
+                .and_then(|x| x.as_str())
+                .map(String::from)
+        })
+        .unwrap_or_else(|| "WLAN".to_string());
+    let iface_arg = format!("interface={}", iface);
+    let _ = run_cmd("netsh", &["wlan", "set", "autoconfig", "enabled=yes", &iface_arg]);
+    backup_mgr.clear_backup(Some("wlan_autoconfig"));
+    backup_mgr.log(
+        "INFO",
+        "WLAN_SCAN_AUTO_RESTORE",
+        &format!("退出/关机/休眠前已自动恢复 {} WLAN 后台扫频，防止下次开机断网", iface),
+    );
+}
+
+/// If WLAN autoconfig was left disabled while Wi-Fi is NOT connected, immediately re-enable it.
+pub fn heal_wlan_autoconfig_if_disconnected(backup_mgr: &BackupManager) -> bool {
+    if !is_admin() {
+        return false;
+    }
+    let (_, ac_raw, _) = run_cmd("netsh", &["wlan", "show", "autoconfig"]);
+    let ac_low = ac_raw.to_lowercase();
+    let is_disabled = ac_low.contains("disabled") || ac_raw.contains("禁用");
+    if !is_disabled {
+        return false;
+    }
+    let (_, wlan_raw, _) = run_cmd("netsh", &["wlan", "show", "interfaces"]);
+    let (iface_opt, connected) = parse_wlan_connected_state(&wlan_raw);
+    if connected {
+        return false;
+    }
+    let iface = backup_mgr
+        .get_original("wlan_autoconfig")
+        .and_then(|v| {
+            v.get("interface")
+                .and_then(|x| x.as_str())
+                .map(String::from)
+        })
+        .or(iface_opt)
+        .unwrap_or_else(|| "WLAN".to_string());
+    let iface_arg = format!("interface={}", iface);
+    let _ = run_cmd("netsh", &["wlan", "set", "autoconfig", "enabled=yes", &iface_arg]);
+    backup_mgr.clear_backup(Some("wlan_autoconfig"));
+    backup_mgr.log(
+        "WARN",
+        "WLAN_SCAN_SELF_HEAL",
+        &format!("检测到 {} 未连接且后台扫频处于禁用状态，已自动恢复 WLAN 连接能力", iface),
+    );
+    true
+}
+
+/// Wait until Wi-Fi is stably connected with a reachable gateway before disabling periodic background scan.
+pub fn safe_disable_wlan_scan_after_connected(
+    backup_mgr: &BackupManager,
+    max_wait_secs: u64,
+) -> bool {
+    if !is_admin() {
+        return false;
+    }
+    heal_wlan_autoconfig_if_disconnected(backup_mgr);
+
+    let deadline = Instant::now() + Duration::from_secs(max_wait_secs);
+    let mut consecutive_ok = 0u8;
+    let mut last_iface = String::new();
+
+    while Instant::now() < deadline {
+        if let Some((iface, gw)) = is_wlan_connected_with_gateway() {
+            let (rc, _, _) = run_cmd("ping", &["-n", "1", "-w", "1000", &gw]);
+            if rc == 0 {
+                consecutive_ok += 1;
+                last_iface = iface;
+                if consecutive_ok >= 2 {
+                    break;
+                }
+                thread::sleep(Duration::from_secs(3));
+                continue;
+            }
+        }
+        consecutive_ok = 0;
+        thread::sleep(Duration::from_secs(2));
+    }
+
+    if consecutive_ok < 2 || last_iface.is_empty() {
+        backup_mgr.log(
+            "WARN",
+            "WLAN_SCAN_BOOT_SKIP",
+            "开机未检测到稳定 Wi-Fi 连接，已跳过关闭后台扫频以防断网",
+        );
+        return false;
+    }
+
+    // Extra stability grace period before disabling autoconfig
+    thread::sleep(Duration::from_secs(5));
+    let Some((iface, _)) = is_wlan_connected_with_gateway() else {
+        backup_mgr.log(
+            "WARN",
+            "WLAN_SCAN_BOOT_SKIP",
+            "等待稳定期间 Wi-Fi 发生断开，已跳过关闭后台扫频以防断网",
+        );
+        return false;
+    };
+
+    let res = set_wlan_background_scan(true, &iface, backup_mgr);
+    res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
+/// Detect Edge WebView2 upgrades and automatically refresh Firewall IPv6 rules & dGPU bindings.
+pub fn sync_webview2_optimizations(backup_mgr: &BackupManager) -> Value {
+    let apps = detect_video_apps();
+    let mut fw_refreshed = false;
+
+    if is_admin() {
+        let existing = get_active_ipv6_fw_programs();
+        if !existing.is_empty() || backup_mgr.has_backup("fw_block_video_ipv6") {
+            let desired = select_video_client_paths(&apps);
+            if !desired.is_empty() && fw_programs_need_refresh(&existing, &desired) {
+                let res = set_video_apps_block_ipv6(true, backup_mgr, Some(desired.clone()));
+                fw_refreshed = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                if fw_refreshed {
+                    backup_mgr.log(
+                        "INFO",
+                        "AUTO_SYNC_FW_IPV6",
+                        &format!("检测到影音组件/WebView2 版本更新，已自动刷新 {} 条防火墙 IPv6 规则", desired.len()),
+                    );
+                }
+            }
+        }
+    }
+
+    let (dgpu_refreshed, pruned_stale_dgpu) =
+        crate::gpu_optimizer::sync_dgpu_for_upgraded_apps(&apps, backup_mgr);
+
+    json!({
+        "ok": true,
+        "fw_refreshed": fw_refreshed,
+        "dgpu_refreshed": dgpu_refreshed,
+        "pruned_stale_dgpu": pruned_stale_dgpu,
     })
 }
 

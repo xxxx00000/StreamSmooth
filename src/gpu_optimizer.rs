@@ -3,8 +3,8 @@
 use crate::backup::BackupManager;
 use crate::diagnostics::detect_video_apps;
 use crate::util::{
-    is_admin, ps_escape, reg_delete_value, reg_read_dword, reg_read_string, reg_write_dword,
-    reg_write_string, run_ps,
+    is_admin, ps_escape, reg_delete_value, reg_enum_string_values, reg_read_dword, reg_read_string,
+    reg_write_dword, reg_write_string, run_ps,
 };
 use serde_json::{json, Map, Value};
 use std::path::Path;
@@ -170,4 +170,52 @@ pub fn create_optimized_browser_shortcut(
         "message": format!("已在桌面生成「{}」（参数：{}）", lnk_name, args),
         "shortcut_path": lnk_path.to_string_lossy(),
     })
+}
+
+/// Automatically bind newly upgraded WebView2 / video apps to dGPU and prune dead WebView2 registry entries.
+pub fn sync_dgpu_for_upgraded_apps(apps: &[Value], backup_mgr: &BackupManager) -> (bool, usize) {
+    let entries = reg_enum_string_values(HKEY_CURRENT_USER, GPU_PREF_KEY);
+    let active = backup_mgr.has_backup("user_gpu_preferences")
+        || entries.iter().any(|(k, v)| {
+            k.to_lowercase().contains("msedgewebview2.exe") && v.contains("GpuPreference=2")
+        });
+    if !active {
+        return (false, 0);
+    }
+
+    let mut refreshed = false;
+    let has_unbound = apps
+        .iter()
+        .any(|a| !a.get("dgpu_bound").and_then(|v| v.as_bool()).unwrap_or(false));
+    if has_unbound {
+        let paths: Vec<String> = apps
+            .iter()
+            .filter_map(|a| a.get("path").and_then(|v| v.as_str()).map(String::from))
+            .collect();
+        let res = bind_apps_to_dgpu(Some(paths), true, backup_mgr);
+        refreshed = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+        if refreshed {
+            backup_mgr.log(
+                "INFO",
+                "AUTO_SYNC_DGPU",
+                "检测到新版 WebView2 / 影音应用未绑定独显，已自动补绑高性能 RTX 独显",
+            );
+        }
+    }
+
+    let mut pruned = 0usize;
+    for (k, _) in entries {
+        if k.to_lowercase().contains("msedgewebview2.exe") && !Path::new(&k).exists() {
+            reg_delete_value(HKEY_CURRENT_USER, GPU_PREF_KEY, &k);
+            pruned += 1;
+        }
+    }
+    if pruned > 0 {
+        backup_mgr.log(
+            "INFO",
+            "AUTO_PRUNE_DGPU",
+            &format!("已清理 {} 条失效的旧版本 WebView2 独显绑定记录", pruned),
+        );
+    }
+    (refreshed, pruned)
 }

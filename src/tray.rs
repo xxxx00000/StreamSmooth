@@ -21,6 +21,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 pub const APP_ICON_BYTES: &[u8] = include_bytes!("../assets/app_icon.ico");
 
 const WM_TRAYICON: u32 = WM_USER + 20;
+const WM_QUERYENDSESSION: u32 = 0x0011;
+const WM_ENDSESSION: u32 = 0x0016;
+const WM_POWERBROADCAST: u32 = 0x0218;
+const PBT_APMSUSPEND: usize = 4;
+const PBT_APMRESUMESUSPEND: usize = 7;
+const PBT_APMRESUMEAUTOMATIC: usize = 18;
 const CMD_SHOW: usize = 1001;
 const CMD_STATUS: usize = 1002;
 const CMD_EXIT: usize = 1003;
@@ -28,6 +34,8 @@ const CMD_EXIT: usize = 1003;
 pub struct TrayCallbacks {
     pub on_show: Box<dyn Fn() + Send + Sync>,
     pub on_exit: Box<dyn Fn() + Send + Sync>,
+    pub on_suspend: Box<dyn Fn() + Send + Sync>,
+    pub on_resume: Box<dyn Fn() + Send + Sync>,
     pub status_text: Box<dyn Fn() -> String + Send + Sync>,
 }
 
@@ -156,6 +164,42 @@ unsafe extern "system" fn wnd_proc(
                 }
             }
             0
+        }
+        WM_QUERYENDSESSION => {
+            let cb = {
+                let guard = tray_mutex().lock().unwrap_or_else(|e| e.into_inner());
+                guard.as_ref().map(|g| g.callbacks.clone())
+            };
+            if let Some(c) = cb {
+                (c.on_exit)();
+            }
+            1
+        }
+        WM_ENDSESSION => {
+            if wparam != 0 {
+                let cb = {
+                    let guard = tray_mutex().lock().unwrap_or_else(|e| e.into_inner());
+                    guard.as_ref().map(|g| g.callbacks.clone())
+                };
+                if let Some(c) = cb {
+                    (c.on_exit)();
+                }
+            }
+            0
+        }
+        WM_POWERBROADCAST => {
+            let cb = {
+                let guard = tray_mutex().lock().unwrap_or_else(|e| e.into_inner());
+                guard.as_ref().map(|g| g.callbacks.clone())
+            };
+            if let Some(c) = cb {
+                if wparam == PBT_APMSUSPEND {
+                    (c.on_suspend)();
+                } else if wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND {
+                    (c.on_resume)();
+                }
+            }
+            1
         }
         WM_DESTROY => {
             let mut guard = tray_mutex().lock().unwrap_or_else(|e| e.into_inner());

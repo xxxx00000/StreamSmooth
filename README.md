@@ -19,13 +19,14 @@ Windows 11 影音链路诊断与卡顿优化工具，专为解决**电脑宽带�
 
 - **纯 Rust 双栈 Smart DNS 守护（`127.0.0.1:53` + `[::1]:53`）**
   - 启用 `IPV6_V6ONLY` 双栈监听并禁用 Windows `SIO_UDP_CONNRESET`（根治 `WSAECONNRESET 10054` 导致的监听线程退出），扩大 `SO_RCVBUF = 262144`，配备 16 线程有界工作池与 1024 条 LRU 缓存（45s TTL）。
+  - 公网/视频 CDN 优先竞速支持 EDNS 的公共 DNS（`223.5.5.5` + `119.29.29.29`），避免局域网路由器 DNS 抢答返回单个拥塞节点 IP（局域网域名仍走路由器，公网超时自动回退）。
   - 毫秒级拦截 B 站 / 抖音动态 PCDN 域名（返回 `NXDOMAIN`），迫使播放器切换阿里云 / 腾讯云 / 华为云等官方商业 CDN。
   - 支持**仅对 21 个视频 CDN 后缀过滤 IPv6 (`AAAA` + `HTTPS`)**，不影响其他网站正常访问 IPv6。
   - 退出程序或异常中断时自动恢复网卡原始 IPv4/IPv6 DNS 配置，避免断网残留。
 - **网络与 Wi-Fi 低抖动调优**
   - 一键通过 Chromium 系统策略禁用 Chrome / CentBrowser / Edge QUIC (`QuicAllowed = 0`)。
-  - **防火墙拦截影音软件 IPv6 出站**（`-RemoteAddress '2000::/3'`），仅针对 `MyDouyin` / `WebView2` / `Douyin` / `bilibili` 等影音客户端，不影响 Chrome / Edge 等其他软件使用 IPv6。
-  - 支持关闭 WLAN 周期后台扫频、锁定交流电源最高性能、调优 TCP `RSC` / `Pacing`（完整兼容中文 Win11 UTF-8 `netsh` 输出）。
+  - **防火墙拦截影音软件 IPv6 出站**（`-RemoteAddress '2000::/3'`），仅针对 `MyDouyin` / `WebView2` / `Douyin` / `bilibili` 等影音客户端；**自动检测 Edge WebView2 版本号升级并刷新防火墙规则路径与 RTX 独显绑定**。
+  - 支持关闭 WLAN 周期后台扫频、锁定交流电源最高性能、调优 TCP `RSC` / `Pacing`（完整兼容中文 Win11 UTF-8 `netsh` 输出）；开机/休眠唤醒后等待 Wi-Fi 稳定连通再安全关闭扫频，关机/休眠/退出前自动恢复并在断网时自愈。
   - 内置 **Clash Verge Rev / Mihomo** PCDN 拦截 YAML 覆写规则一键复制。
 - **显卡调度与高刷优化**
   - 一键开关 Windows 11 MPO（`OverlayTestMode = 5`）。

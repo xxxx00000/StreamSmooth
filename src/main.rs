@@ -25,6 +25,8 @@ use std::io::{Read, Write};
 use std::net::{TcpStream, UdpSocket};
 #[cfg(test)]
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 use tray::{run_tray_loop, TrayCallbacks};
@@ -362,6 +364,21 @@ fn run_ui_smoke(out_path: Option<&str>) -> i32 {
     }
 }
 
+fn emergency_cleanup(core: &AppCore) {
+    core.dns_binder.emergency_restore();
+    net_optimizer::restore_wlan_autoconfig_if_managed(&core.backup_mgr);
+}
+
+fn has_default_ipv4_route() -> bool {
+    let ps = r#"
+$r = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1
+if ($r -and $r.NextHop) { @{ ok = $true } | ConvertTo-Json -Compress }
+"#;
+    util::run_ps_json(ps)
+        .and_then(|v| v.get("ok").and_then(|x| x.as_bool()))
+        .unwrap_or(false)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
@@ -433,11 +450,30 @@ fn main() {
     }
     let _ = fs::write(endpoint_file(), &ui_url);
 
+    let daemon_stop = Arc::new(AtomicBool::new(false));
+
     if is_autostart_boot {
         let core_bg = core.clone();
+        let stop_bg = daemon_stop.clone();
         thread::spawn(move || {
             let st = core_bg.settings_mgr.load();
             if !is_admin() {
+                return;
+            }
+            // Immediately heal Wi-Fi if Windows rebooted with autoconfig=no while disconnected
+            net_optimizer::heal_wlan_autoconfig_if_disconnected(&core_bg.backup_mgr);
+
+            // Wait up to 30s for default IPv4 route so Smart DNS binding never races Wi-Fi boot
+            for _ in 0..15 {
+                if stop_bg.load(Ordering::Relaxed) {
+                    return;
+                }
+                if has_default_ipv4_route() {
+                    break;
+                }
+                thread::sleep(Duration::from_secs(2));
+            }
+            if stop_bg.load(Ordering::Relaxed) {
                 return;
             }
             if st.auto_dns_on_boot {
@@ -446,14 +482,41 @@ fn main() {
                     .enable(st.filter_video_ipv6, st.custom_rules.clone());
             }
             if st.auto_disable_wlan_scan_on_boot {
-                let net = diagnostics::get_network_status();
-                if let Some(alias) = net.get("alias").and_then(|v| v.as_str()) {
-                    if !alias.is_empty() {
-                        let _ = net_optimizer::set_wlan_background_scan(
-                            true,
-                            alias,
-                            &core_bg.backup_mgr,
-                        );
+                let _ = net_optimizer::safe_disable_wlan_scan_after_connected(
+                    &core_bg.backup_mgr,
+                    60,
+                );
+            }
+        });
+    }
+
+    // Lightweight Edge WebView2 upgrade watcher (startup + every 30 min pure-Rust directory check)
+    {
+        let core_watch = core.clone();
+        let stop_watch = daemon_stop.clone();
+        thread::spawn(move || {
+            for _ in 0..1 {
+                if stop_watch.load(Ordering::Relaxed) {
+                    return;
+                }
+                thread::sleep(Duration::from_secs(2));
+            }
+            if stop_watch.load(Ordering::Relaxed) {
+                return;
+            }
+            let _ = net_optimizer::sync_webview2_optimizations(&core_watch.backup_mgr);
+            let mut last_wv2 = diagnostics::find_newest_webview2_path();
+            let mut ticks: u32 = 0;
+            while !stop_watch.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_secs(2));
+                ticks += 1;
+                if ticks >= 900 {
+                    ticks = 0;
+                    let cur = diagnostics::find_newest_webview2_path();
+                    if cur.is_some() && cur != last_wv2 {
+                        last_wv2 = cur;
+                        let _ =
+                            net_optimizer::sync_webview2_optimizations(&core_watch.backup_mgr);
                     }
                 }
             }
@@ -467,6 +530,10 @@ fn main() {
 
     let url_show = ui_url.clone();
     let core_exit = core.clone();
+    let stop_exit = daemon_stop.clone();
+    let core_susp = core.clone();
+    let core_res = core.clone();
+    let stop_res = daemon_stop.clone();
     let core_status = core.clone();
     run_tray_loop(TrayCallbacks {
         on_show: Box::new(move || {
@@ -474,7 +541,23 @@ fn main() {
             thread::spawn(move || launch_app_window(&u));
         }),
         on_exit: Box::new(move || {
-            core_exit.dns_binder.emergency_restore();
+            stop_exit.store(true, Ordering::SeqCst);
+            emergency_cleanup(&core_exit);
+        }),
+        on_suspend: Box::new(move || {
+            net_optimizer::restore_wlan_autoconfig_if_managed(&core_susp.backup_mgr);
+        }),
+        on_resume: Box::new(move || {
+            if is_admin() && core_res.settings_mgr.load().auto_disable_wlan_scan_on_boot {
+                let c = core_res.clone();
+                let s = stop_res.clone();
+                thread::spawn(move || {
+                    if !s.load(Ordering::Relaxed) {
+                        let _ =
+                            net_optimizer::safe_disable_wlan_scan_after_connected(&c.backup_mgr, 60);
+                    }
+                });
+            }
         }),
         status_text: Box::new(move || {
             let st = core_status.dns_binder.get_status();
@@ -486,7 +569,8 @@ fn main() {
         }),
     });
 
-    core.dns_binder.emergency_restore();
+    daemon_stop.store(true, Ordering::SeqCst);
+    emergency_cleanup(&core);
     http.stop();
     let _ = fs::remove_file(endpoint_file());
     if !mutex.is_null() {
@@ -730,5 +814,92 @@ mod tests {
         });
         assert!(!has_emoji, "UI HTML must contain zero Emoji");
         assert!(Path::new("assets/app_icon.ico").exists());
+    }
+
+    #[test]
+    fn webview2_numeric_version_parsing() {
+        let v55 = diagnostics::parse_version_tuple("159.0.4402.55");
+        let v78 = diagnostics::parse_version_tuple("159.0.4402.78");
+        let v100 = diagnostics::parse_version_tuple("159.0.4402.100");
+        assert!(v100 > v78);
+        assert!(v78 > v55);
+    }
+
+    #[test]
+    fn firewall_version_drift_detection() {
+        let tmp = std::env::temp_dir().join(format!("ss_fw_drift_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let d55 = tmp.join("159.0.4402.55");
+        let d78 = tmp.join("159.0.4402.78");
+        fs::create_dir_all(&d55).unwrap();
+        fs::create_dir_all(&d78).unwrap();
+        let f55 = d55.join("msedgewebview2.exe");
+        let f78 = d78.join("msedgewebview2.exe");
+        fs::write(&f55, b"").unwrap();
+        fs::write(&f78, b"").unwrap();
+
+        let p55 = f55.to_string_lossy().into_owned();
+        let p78 = f78.to_string_lossy().into_owned();
+        let p78_upper = p78.to_uppercase();
+
+        assert!(net_optimizer::fw_programs_need_refresh(
+            &[p55.clone()],
+            &[p78.clone()]
+        ));
+        assert!(!net_optimizer::fw_programs_need_refresh(
+            &[p78_upper],
+            &[p78.clone()]
+        ));
+
+        let _ = fs::remove_file(&f55);
+        assert!(net_optimizer::fw_programs_need_refresh(
+            &[p55],
+            &[p78.clone()]
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn wlan_connected_state_parsing() {
+        let en_conn = "    Name                   : WLAN\n    State                  : connected\n";
+        assert_eq!(
+            diagnostics::parse_wlan_connected_state(en_conn),
+            (Some("WLAN".to_string()), true)
+        );
+        let en_disc = "    Name                   : WLAN\n    State                  : disconnected\n";
+        assert_eq!(
+            diagnostics::parse_wlan_connected_state(en_disc),
+            (Some("WLAN".to_string()), false)
+        );
+        let zh_conn = "    名称                   ： WLAN\n    状态                   ： 已连接\n";
+        assert_eq!(
+            diagnostics::parse_wlan_connected_state(zh_conn),
+            (Some("WLAN".to_string()), true)
+        );
+        let zh_disc = "    名称                   : WLAN\n    状态                   : 已断开连接\n";
+        assert_eq!(
+            diagnostics::parse_wlan_connected_state(zh_disc),
+            (Some("WLAN".to_string()), false)
+        );
+    }
+
+    #[test]
+    fn upstream_partition_excludes_lan_router_from_public_race() {
+        let raw = vec![
+            "192.168.5.1".to_string(),
+            "223.5.5.5".to_string(),
+            "119.29.29.29".to_string(),
+        ];
+        let (public, lan) = dns_guard::partition_upstreams(&raw);
+        assert_eq!(public, vec!["223.5.5.5", "119.29.29.29"]);
+        assert_eq!(lan, vec!["192.168.5.1"]);
+
+        assert!(dns_guard::is_private_lan_ipv4("192.168.5.1"));
+        assert!(dns_guard::is_private_lan_ipv4("10.0.0.1"));
+        assert!(!dns_guard::is_private_lan_ipv4("223.5.5.5"));
+
+        assert!(!dns_guard::is_local_lan_domain("v11-weba.douyinvod.com"));
+        assert!(dns_guard::is_local_lan_domain("nas.local"));
+        assert!(dns_guard::is_local_lan_domain("workstation"));
     }
 }
