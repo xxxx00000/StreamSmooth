@@ -1,0 +1,271 @@
+/* Style 2: Material 3 现代动态风 — Strict MD3 5-level tonal surfaces, pill rail, Extended FAB & checkmark switch */
+
+:root[data-style="material"] {
+  --font-sans: "Roboto Flex", "Roboto", "Noto Sans SC", "Segoe UI Variable Text", "Microsoft YaHei UI", sans-serif;
+  --font-display: "Roboto Flex", "Roboto", "Noto Sans SC", "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, monospace;
+  --body-size: 13.5px;
+  --rail-width: 238px;
+  --radius-panel: 16px;
+  --radius-control: 12px;
+  --radius-nav: 9999px;
+  --radius-btn: 9999px;
+  --radius-seg: 9999px;
+  --radius-seg-item: 9999px;
+  --radius-pill: 8px;
+  --radius-toast: 4px;
+  --gap-grid: 14px;
+  --motion-fast: 220ms;
+  --ease-main: cubic-bezier(0.2, 0, 0, 1);
+  --sw-w: 52px;
+  --sw-h: 32px;
+  --sw-thumb: 16px;
+  --sw-pad: 6px;
+}
+
+:root[data-style="material"][data-theme="light"] {
+  --md-primary: #3855a8;
+  --md-on-primary: #ffffff;
+  --md-primary-container: #dae2ff;
+  --md-on-primary-container: #001849;
+  --md-secondary-container: #dbe1f9;
+  --md-on-secondary-container: #141b2c;
+  --md-surface: #faf8ff;
+  --md-surface-lowest: #ffffff;
+  --md-surface-low: #f4f3fa;
+  --md-surface-container: #eeedf7;
+  --md-surface-high: #e8e7f1;
+  --md-surface-highest: #e2e2ec;
+  --md-outline: #757780;
+  --md-outline-variant: #c5c6d0;
+  --md-inverse-surface: #2f3036;
+  --md-inverse-on-surface: #f1f0f7;
+
+  --bg-canvas: var(--md-surface);
+  --bg-workspace: var(--md-surface);
+  --bg-rail: var(--md-surface-container);
+  --bg-toolbar: var(--md-surface);
+  --bg-panel: var(--md-surface-low);
+  --bg-btn: var(--md-surface-lowest);
+  --bg-input: var(--md-surface-highest);
+  --bg-subtle: var(--md-surface-high);
+  --hover-bg: rgba(56, 85, 168, 0.08);
+
+  --text-primary: #1a1b20;
+  --text-secondary: #44464f;
+  --text-muted: #757780;
+
+  --accent-solid: var(--md-primary);
+  --accent-fill: var(--md-primary-container);
+  --accent-on: var(--md-on-primary-container);
+  --focus-ring: var(--md-primary);
+  --nav-active-bg: var(--md-secondary-container);
+  --nav-active-fg: var(--md-on-secondary-container);
+
+  --border-hairline: var(--md-outline-variant);
+  --border-rail: transparent;
+  --border-toolbar: var(--md-outline-variant);
+  --border-panel: transparent;
+  --border-control: var(--md-outline);
+  --border-control-hover: var(--md-primary);
+
+  --segment-track: var(--md-surface-highest);
+  --segment-selected: var(--md-secondary-container);
+  --segment-selected-fg: var(--md-on-secondary-container);
+  --shadow-seg: none;
+  --shadow-panel: none;
+  --shadow-cta: 0 3px 8px rgba(0, 24, 73, 0.14), 0 1px 2px rgba(0, 24, 73, 0.1);
+
+  --switch-off: var(--md-surface-highest);
+  --switch-off-border: var(--md-outline);
+  --switch-on: var(--md-primary);
+  --switch-on-border: var(--md-primary);
+  --switch-thumb: var(--md-outline);
+  --switch-thumb-on: var(--md-on-primary);
+  --shadow-thumb: none;
+
+  --ok-solid: #1e824c;
+  --ok-bg: #d1f2dc;
+  --ok-fg: #0b4f2a;
+  --warn-solid: #a15c00;
+  --warn-bg: #ffe7c2;
+  --warn-fg: #5c3200;
+  --err-solid: #ba1a1a;
+  --err-fill: #ba1a1a;
+  --err-bg: #ffdad6;
+  --err-fg: #410002;
+  --err-border: #ba1a1a;
+
+  --bg-toast: var(--md-inverse-surface);
+  --fg-toast: var(--md-inverse-on-surface);
+  --border-toast: transparent;
+  --shadow-toast: 0 4px 14px rgba(0, 0, 0, 0.2);
+}
+
+:root[data-style="material"][data-theme="dark"] {
+  --md-primary: #b2c5ff;
+  --md-on-primary: #002b73;
+  --md-primary-container: #1c3c8f;
+  --md-on-primary-container: #dae2ff;
+  --md-secondary-container: #3e4659;
+  --md-on-secondary-container: #dbe1f9;
+  --md-surface: #11131a;
+  --md-surface-lowest: #0c0e14;
+  --md-surface-low: #191b22;
+  --md-surface-container: #1d1f27;
+  --md-surface-high: #282a31;
+  --md-surface-highest: #33353c;
+  --md-outline: #8f909a;
+  --md-outline-variant: #44464f;
+  --md-inverse-surface: #e2e2ec;
+  --md-inverse-on-surface: #2f3036;
+
+  --bg-canvas: var(--md-surface);
+  --bg-workspace: var(--md-surface);
+  --bg-rail: var(--md-surface-container);
+  --bg-toolbar: var(--md-surface);
+  --bg-panel: var(--md-surface-low);
+  --bg-btn: var(--md-surface-high);
+  --bg-input: var(--md-surface-highest);
+  --bg-subtle: var(--md-surface-high);
+  --hover-bg: rgba(178, 197, 255, 0.10);
+
+  --text-primary: #e2e2ec;
+  --text-secondary: #c5c6d0;
+  --text-muted: #8f909a;
+
+  --accent-solid: var(--md-primary);
+  --accent-fill: var(--md-primary-container);
+  --accent-on: var(--md-on-primary-container);
+  --focus-ring: var(--md-primary);
+  --nav-active-bg: var(--md-secondary-container);
+  --nav-active-fg: var(--md-on-secondary-container);
+
+  --border-hairline: var(--md-outline-variant);
+  --border-rail: transparent;
+  --border-toolbar: var(--md-outline-variant);
+  --border-panel: transparent;
+  --border-control: var(--md-outline);
+  --border-control-hover: var(--md-primary);
+
+  --segment-track: var(--md-surface-highest);
+  --segment-selected: var(--md-secondary-container);
+  --segment-selected-fg: var(--md-on-secondary-container);
+  --shadow-seg: none;
+  --shadow-panel: none;
+  --shadow-cta: 0 4px 12px rgba(0, 0, 0, 0.35);
+
+  --switch-off: var(--md-surface-highest);
+  --switch-off-border: var(--md-outline);
+  --switch-on: var(--md-primary);
+  --switch-on-border: var(--md-primary);
+  --switch-thumb: var(--md-outline);
+  --switch-thumb-on: var(--md-on-primary);
+  --shadow-thumb: none;
+
+  --ok-solid: #7fdca0;
+  --ok-bg: #113b22;
+  --ok-fg: #a2f0be;
+  --warn-solid: #ffc066;
+  --warn-bg: #4a2e00;
+  --warn-fg: #ffdca6;
+  --err-solid: #ffb4ab;
+  --err-fill: #93000a;
+  --err-bg: #5a1313;
+  --err-fg: #ffdad6;
+  --err-border: #ffb4ab;
+
+  --bg-toast: var(--md-inverse-surface);
+  --fg-toast: var(--md-inverse-on-surface);
+  --border-toast: transparent;
+  --shadow-toast: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+/* MD3 Expressive Navigation Rail & Extended FAB */
+:root[data-style="material"] .nav-item {
+  min-height: 44px;
+  padding: 0 14px;
+}
+
+:root[data-style="material"] .nav-item.active {
+  font-weight: 700;
+}
+
+:root[data-style="material"] .btn-primary {
+  border-radius: 16px;
+  min-height: 38px;
+  padding: 0 16px;
+}
+
+:root[data-style="material"] .command-title {
+  font-size: 20px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+/* MD3 Signature wide-track switch with growing thumb + check indicator */
+:root[data-style="material"] .switch-track {
+  border-width: 2px;
+}
+
+:root[data-style="material"] .switch input:checked + .switch-track::after {
+  width: 24px;
+  height: 24px;
+  transform: translate(calc(var(--sw-w) - 24px - 10px), -50%);
+}
+
+:root[data-style="material"] .switch input:checked + .switch-track::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 11px;
+  width: 9px;
+  height: 5px;
+  border-left: 2px solid var(--md-primary);
+  border-bottom: 2px solid var(--md-primary);
+  transform: translateY(-60%) rotate(-45deg);
+  z-index: 2;
+}
+
+/* MD3 Connected Button Group shape for Segmented Controls */
+:root[data-style="material"] .segmented,
+:root[data-style="material"] .style-switcher {
+  gap: 2px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+
+:root[data-style="material"] .seg-btn,
+:root[data-style="material"] .style-chip {
+  border: 1px solid var(--md-outline-variant);
+  border-radius: 8px;
+  background: var(--md-surface-lowest);
+}
+
+:root[data-style="material"][data-theme="dark"] .seg-btn,
+:root[data-style="material"][data-theme="dark"] .style-chip {
+  background: var(--md-surface-high);
+}
+
+:root[data-style="material"] .seg-btn:first-child,
+:root[data-style="material"] .style-chip:first-child {
+  border-top-left-radius: 9999px;
+  border-bottom-left-radius: 9999px;
+}
+
+:root[data-style="material"] .seg-btn:last-child,
+:root[data-style="material"] .style-chip:last-child {
+  border-top-right-radius: 9999px;
+  border-bottom-right-radius: 9999px;
+}
+
+:root[data-style="material"] .seg-btn.active,
+:root[data-style="material"] .style-chip.active {
+  border-color: transparent;
+  border-radius: 9999px;
+}
+
+:root[data-style="material"] .signal-cell {
+  background: var(--md-surface-container);
+}

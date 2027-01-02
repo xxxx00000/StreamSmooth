@@ -1,15 +1,13 @@
 //! Pure-Rust native Win32 WebView2 host window.
-//! Replaces launching `msedge.exe --app=...` so StreamSmooth never spawns Edge
-//! browser welcome/sidebar popups and always displays its own window & icon.
+//! Never launches `msedge.exe` browser windows; closing frees 100% of WebView2 RAM.
 
-use crate::tray::APP_ICON_BYTES;
-use crate::util::{default_data_dir, to_wide};
+use crate::platform::tray::APP_ICON_BYTES;
+use crate::platform::{default_data_dir, to_wide};
 use core::ffi::c_void;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Mutex;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -19,19 +17,37 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, FindWindowW,
     GetClientRect, GetMessageW, GetSystemMetrics, KillTimer, LoadImageW, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SendMessageW, SetForegroundWindow, SetTimer, ShowWindow,
-    TranslateMessage, HICON, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LR_LOADFROMFILE,
-    MINMAXINFO, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_RESTORE, SW_SHOW, WM_CLOSE, WM_DESTROY,
-    WM_GETMINMAXINFO, WM_MOVE, WM_MOVING, WM_SETICON, WM_SIZE, WM_TIMER, WNDCLASSEXW,
-    WS_OVERLAPPEDWINDOW,
+    PostQuitMessage, RegisterClassExW, SendMessageW, SetForegroundWindow, SetProcessDPIAware,
+    SetTimer, SetWindowPos, ShowWindow, TranslateMessage, HICON, ICON_BIG, ICON_SMALL, IMAGE_ICON,
+    LR_DEFAULTCOLOR, LR_LOADFROMFILE, MINMAXINFO, MSG, SM_CXICON, SM_CXSCREEN, SM_CXSMICON,
+    SM_CYICON, SM_CYSCREEN, SM_CYSMICON, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_RESTORE,
+    SW_SHOW, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_GETMINMAXINFO, WM_MOVE, WM_MOVING,
+    WM_SETICON, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
 
 pub const UI_WND_CLASS: &str = "StreamSmoothUiWndClass";
-const WEBVIEW2_LOADER_BYTES: &[u8] = include_bytes!("../assets/WebView2Loader.dll");
+const WEBVIEW2_LOADER_BYTES: &[u8] = include_bytes!("../../assets/WebView2Loader.dll");
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
 const SMOKE_TIMER_ID: usize = 1;
 const S_OK: i32 = 0;
 const E_NOINTERFACE: i32 = 0x8000_4002_u32 as i32;
+
+// Match each UI style canvas color (COLORREF = 0x00BBGGRR) to eliminate first-frame flash
+pub fn canvas_colorref(ui_style: &str, dark_mode: bool) -> u32 {
+    match (ui_style, dark_mode) {
+        ("apple", false) => 0x00F7_F2F2,    // #f2f2f7
+        ("apple", true) => 0x0000_0000,     // #000000
+        ("material", false) => 0x00FF_F8FA, // #faf8ff
+        ("material", true) => 0x001A_1311,  // #11131a
+        ("nothing", false) => 0x00F5_F5F5,  // #f5f5f5
+        ("nothing", true) => 0x0000_0000,   // #000000
+        ("spatial", false) => 0x00F0_E4DC,  // #dce4f0
+        ("spatial", true) => 0x001A_110D,   // #0d111a
+        (_, false) => 0x00F7_F2F2,
+        (_, true) => 0x0000_0000,
+    }
+}
 
 const IID_IUNKNOWN: GUID = GUID {
     data1: 0x0000_0000,
@@ -74,6 +90,52 @@ fn ensure_file_bytes(name: &str, bytes: &[u8]) -> Option<PathBuf> {
     }
 }
 
+pub fn enable_per_monitor_dpi_awareness() -> bool {
+    unsafe {
+        let user32_name = to_wide("user32.dll");
+        let user32 = GetModuleHandleW(user32_name.as_ptr());
+        if !user32.is_null() {
+            if let Some(p) = GetProcAddress(user32, b"SetProcessDpiAwarenessContext\0".as_ptr()) {
+                let f: unsafe extern "system" fn(isize) -> i32 = std::mem::transmute(p);
+                if f(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) != 0 {
+                    return true;
+                }
+            }
+        }
+        SetProcessDPIAware() != 0
+    }
+}
+
+pub fn current_dpi_for_window(hwnd: HWND) -> u32 {
+    unsafe {
+        let user32_name = to_wide("user32.dll");
+        let user32 = GetModuleHandleW(user32_name.as_ptr());
+        if !user32.is_null() {
+            if !hwnd.is_null() {
+                if let Some(p) = GetProcAddress(user32, b"GetDpiForWindow\0".as_ptr()) {
+                    let f: unsafe extern "system" fn(HWND) -> u32 = std::mem::transmute(p);
+                    let dpi = f(hwnd);
+                    if dpi >= 96 {
+                        return dpi;
+                    }
+                }
+            }
+            if let Some(p) = GetProcAddress(user32, b"GetDpiForSystem\0".as_ptr()) {
+                let f: unsafe extern "system" fn() -> u32 = std::mem::transmute(p);
+                let dpi = f();
+                if dpi >= 96 {
+                    return dpi;
+                }
+            }
+        }
+        96
+    }
+}
+
+fn scale_px(logical_px: i32, dpi: u32) -> i32 {
+    ((logical_px as i64) * (dpi.max(96) as i64) / 96) as i32
+}
+
 pub fn focus_existing_ui_window() -> bool {
     unsafe {
         let cls = to_wide(UI_WND_CLASS);
@@ -84,6 +146,16 @@ pub fn focus_existing_ui_window() -> bool {
         ShowWindow(hwnd, SW_RESTORE);
         SetForegroundWindow(hwnd);
         true
+    }
+}
+
+pub fn close_existing_ui_window() {
+    unsafe {
+        let cls = to_wide(UI_WND_CLASS);
+        let hwnd = FindWindowW(cls.as_ptr(), std::ptr::null());
+        if !hwnd.is_null() {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
     }
 }
 
@@ -116,8 +188,6 @@ unsafe fn load_app_icon(cx: i32, cy: i32) -> HICON {
     }
     std::ptr::null_mut()
 }
-
-// --- Minimal COM VTable helpers (verified against Microsoft.Web.WebView2.Core.dll) ---
 
 unsafe fn com_vtbl(obj: *mut c_void) -> *const *const c_void {
     *(obj as *const *const *const c_void)
@@ -200,8 +270,6 @@ unsafe fn settings_put_zoom_ctrl(s: *mut c_void, enabled: i32) -> i32 {
     f(s, enabled)
 }
 
-// --- Window global state (single UI window per child process) ---
-
 struct UiState {
     hwnd: HWND,
     url_wide: Vec<u16>,
@@ -218,8 +286,6 @@ static UI_STATE: OnceLock<Mutex<Option<UiState>>> = OnceLock::new();
 fn ui_state() -> &'static Mutex<Option<UiState>> {
     UI_STATE.get_or_init(|| Mutex::new(None))
 }
-
-// --- Generic COM CompletedHandler structs ---
 
 #[repr(C)]
 struct ComHandlerVtbl {
@@ -448,7 +514,10 @@ unsafe extern "system" fn ui_wnd_proc(
         WM_SIZE => {
             let ctrl = {
                 let guard = ui_state().lock().unwrap_or_else(|e| e.into_inner());
-                guard.as_ref().map(|s| s.controller).unwrap_or(std::ptr::null_mut())
+                guard
+                    .as_ref()
+                    .map(|s| s.controller)
+                    .unwrap_or(std::ptr::null_mut())
             };
             if !ctrl.is_null() {
                 let mut rc = RECT {
@@ -465,7 +534,10 @@ unsafe extern "system" fn ui_wnd_proc(
         WM_MOVE | WM_MOVING => {
             let ctrl = {
                 let guard = ui_state().lock().unwrap_or_else(|e| e.into_inner());
-                guard.as_ref().map(|s| s.controller).unwrap_or(std::ptr::null_mut())
+                guard
+                    .as_ref()
+                    .map(|s| s.controller)
+                    .unwrap_or(std::ptr::null_mut())
             };
             if !ctrl.is_null() {
                 let _ = ctrl_notify_pos_changed(ctrl);
@@ -474,9 +546,25 @@ unsafe extern "system" fn ui_wnd_proc(
         }
         WM_GETMINMAXINFO => {
             if lparam != 0 {
+                let dpi = current_dpi_for_window(hwnd);
                 let mmi = &mut *(lparam as *mut MINMAXINFO);
-                mmi.ptMinTrackSize.x = 840;
-                mmi.ptMinTrackSize.y = 600;
+                mmi.ptMinTrackSize.x = scale_px(840, dpi);
+                mmi.ptMinTrackSize.y = scale_px(600, dpi);
+            }
+            0
+        }
+        WM_DPICHANGED => {
+            if lparam != 0 {
+                let rc = &*(lparam as *const RECT);
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    rc.left,
+                    rc.top,
+                    rc.right - rc.left,
+                    rc.bottom - rc.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
             }
             0
         }
@@ -527,9 +615,13 @@ type CreateEnvFn = unsafe extern "system" fn(
     environment_created_handler: *mut c_void,
 ) -> i32;
 
-/// Open the native Win32 WebView2 dashboard window and run its message loop until closed.
-/// Exiting the child process frees 100% of WebView2 renderer/GPU RAM.
-pub fn run_ui_window(url: &str, dark_mode: bool, hidden_smoke: bool) -> Result<bool, String> {
+pub fn run_ui_window(
+    url: &str,
+    dark_mode: bool,
+    ui_style: &str,
+    hidden_smoke: bool,
+) -> Result<bool, String> {
+    let _ = enable_per_monitor_dpi_awareness();
     let loader_path = ensure_file_bytes("WebView2Loader.dll", WEBVIEW2_LOADER_BYTES)
         .ok_or_else(|| "无法释放 WebView2Loader.dll".to_string())?;
     let user_data_dir = default_data_dir().join("WebView2Data");
@@ -547,18 +639,27 @@ pub fn run_ui_window(url: &str, dark_mode: bool, hidden_smoke: bool) -> Result<b
                 loader_path.to_string_lossy()
             ));
         }
-        let proc_addr = GetProcAddress(hmod, b"CreateCoreWebView2EnvironmentWithOptions\0".as_ptr());
+        let proc_addr =
+            GetProcAddress(hmod, b"CreateCoreWebView2EnvironmentWithOptions\0".as_ptr());
         let Some(func_ptr) = proc_addr else {
             CoUninitialize();
-            return Err("未在 WebView2Loader.dll 中找到 CreateCoreWebView2EnvironmentWithOptions".to_string());
+            return Err(
+                "未在 WebView2Loader.dll 中找到 CreateCoreWebView2EnvironmentWithOptions"
+                    .to_string(),
+            );
         };
         let create_env: CreateEnvFn = std::mem::transmute(func_ptr);
 
         let hinst = GetModuleHandleW(std::ptr::null());
-        let icon_big = load_app_icon(32, 32);
-        let icon_sm = load_app_icon(16, 16);
-        // COLORREF is 0x00BBGGRR: Light #f7f7f8, Dark #0d0d0f
-        let bg_color = if dark_mode { 0x000F_0D0D } else { 0x00F8_F7F7 };
+        let icon_big = load_app_icon(
+            GetSystemMetrics(SM_CXICON).max(32),
+            GetSystemMetrics(SM_CYICON).max(32),
+        );
+        let icon_sm = load_app_icon(
+            GetSystemMetrics(SM_CXSMICON).max(16),
+            GetSystemMetrics(SM_CYSMICON).max(16),
+        );
+        let bg_color = canvas_colorref(ui_style, dark_mode);
         let bg_brush = CreateSolidBrush(bg_color);
 
         let cls_w = to_wide(UI_WND_CLASS);
@@ -578,14 +679,15 @@ pub fn run_ui_window(url: &str, dark_mode: bool, hidden_smoke: bool) -> Result<b
         };
         RegisterClassExW(&wc);
 
-        let width = 1120;
-        let height = 740;
+        let init_dpi = current_dpi_for_window(std::ptr::null_mut());
         let screen_w = GetSystemMetrics(SM_CXSCREEN);
         let screen_h = GetSystemMetrics(SM_CYSCREEN);
+        let width = scale_px(1140, init_dpi).min((screen_w - 64).max(scale_px(840, init_dpi)));
+        let height = scale_px(760, init_dpi).min((screen_h - 80).max(scale_px(600, init_dpi)));
         let x = ((screen_w - width) / 2).max(0);
         let y = ((screen_h - height) / 2).max(0);
 
-        let title_w = to_wide("StreamSmooth — 影音链路诊断与优化");
+        let title_w = to_wide("StreamSmooth — 影音链路精密仪表台");
         let hwnd = CreateWindowExW(
             0,
             cls_w.as_ptr(),
@@ -609,6 +711,21 @@ pub fn run_ui_window(url: &str, dark_mode: bool, hidden_smoke: bool) -> Result<b
             }
             CoUninitialize();
             return Err("创建主窗口失败".to_string());
+        }
+
+        let wnd_dpi = current_dpi_for_window(hwnd);
+        if wnd_dpi != init_dpi {
+            let w2 = scale_px(1140, wnd_dpi).min((screen_w - 64).max(scale_px(840, wnd_dpi)));
+            let h2 = scale_px(760, wnd_dpi).min((screen_h - 80).max(scale_px(600, wnd_dpi)));
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                w2,
+                h2,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE,
+            );
         }
 
         if !icon_big.is_null() {
@@ -704,5 +821,24 @@ pub fn run_ui_window(url: &str, dark_mode: bool, hidden_smoke: bool) -> Result<b
         } else {
             Ok(ready)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scale_px_scales_standard_dpi_factors() {
+        assert_eq!(scale_px(1140, 96), 1140);
+        assert_eq!(scale_px(1140, 144), 1710);
+        assert_eq!(scale_px(1140, 192), 2280);
+        assert_eq!(scale_px(840, 0), 840);
+    }
+
+    #[test]
+    fn dpi_awareness_enables_and_reports_valid_dpi() {
+        let _ = enable_per_monitor_dpi_awareness();
+        assert!(current_dpi_for_window(std::ptr::null_mut()) >= 96);
     }
 }

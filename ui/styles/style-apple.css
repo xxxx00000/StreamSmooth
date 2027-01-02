@@ -1,0 +1,179 @@
+/* Style 1: Apple 精致桌面风 — Strict HIG (apple-design/tokens.md + macos) */
+
+:root[data-style="apple"] {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI Variable Text", "Microsoft YaHei UI", sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif;
+  --font-mono: "SF Mono", "Cascadia Mono", Consolas, monospace;
+  --body-size: 13px;
+  --rail-width: 224px;
+  --radius-panel: 14px;
+  --radius-control: 10px;
+  --radius-nav: 9px;
+  --radius-btn: 9px;
+  --radius-seg: 9px;
+  --radius-seg-item: 7px;
+  --radius-pill: 999px;
+  --radius-toast: 14px;
+  --gap-grid: 12px;
+  --motion-fast: 240ms;
+  --ease-main: cubic-bezier(0.32, 0.72, 0, 1);
+  --sw-w: 40px;
+  --sw-h: 24px;
+  --sw-thumb: 18px;
+  --sw-pad: 2px;
+}
+
+:root[data-style="apple"][data-theme="light"] {
+  --bg-canvas: #f2f2f7;
+  --bg-workspace: #f2f2f7;
+  --bg-rail: rgba(242, 242, 247, 0.78);
+  --bg-toolbar: rgba(255, 255, 255, 0.76);
+  --bg-panel: #ffffff;
+  --bg-btn: #ffffff;
+  --bg-input: #f2f2f7;
+  --bg-subtle: rgba(120, 120, 128, 0.12);
+  --hover-bg: rgba(120, 120, 128, 0.10);
+
+  --text-primary: #000000;
+  --text-secondary: rgba(60, 60, 67, 0.73);
+  --text-muted: rgba(60, 60, 67, 0.42);
+
+  --accent-solid: #007aff;
+  --accent-fill: #0071ec;
+  --accent-on: #ffffff;
+  --focus-ring: #007aff;
+  --nav-active-bg: rgba(0, 122, 255, 0.13);
+  --nav-active-fg: #0062ce;
+
+  --border-hairline: rgba(60, 60, 67, 0.16);
+  --border-rail: rgba(60, 60, 67, 0.18);
+  --border-toolbar: rgba(60, 60, 67, 0.16);
+  --border-panel: transparent;
+  --border-control: rgba(60, 60, 67, 0.22);
+  --border-control-hover: rgba(60, 60, 67, 0.34);
+
+  --segment-track: rgba(118, 118, 128, 0.12);
+  --segment-selected: #ffffff;
+  --segment-selected-fg: #000000;
+  --shadow-seg: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  --shadow-panel: 0 0 0 1px rgba(60, 60, 67, 0.09), 0 1px 2px rgba(0, 0, 0, 0.03);
+  --shadow-cta: 0 1px 2px rgba(0, 113, 236, 0.28);
+
+  --switch-off: #e9e9eb;
+  --switch-on: #34c759;
+  --switch-thumb: #ffffff;
+  --switch-thumb-on: #ffffff;
+
+  --ok-solid: #34c759;
+  --ok-bg: rgba(52, 199, 89, 0.14);
+  --ok-fg: #1b7f36;
+  --warn-solid: #ff9500;
+  --warn-bg: rgba(255, 149, 0, 0.15);
+  --warn-fg: #a15200;
+  --err-solid: #ff3b30;
+  --err-fill: #de332a;
+  --err-bg: rgba(255, 59, 48, 0.13);
+  --err-fg: #c22018;
+  --err-border: rgba(222, 51, 42, 0.38);
+
+  --bg-toast: rgba(255, 255, 255, 0.94);
+  --fg-toast: #000000;
+  --border-toast: rgba(60, 60, 67, 0.18);
+  --shadow-toast: 0 10px 28px rgba(0, 0, 0, 0.12);
+}
+
+:root[data-style="apple"][data-theme="dark"] {
+  --bg-canvas: #000000;
+  --bg-workspace: #000000;
+  --bg-rail: rgba(28, 28, 30, 0.80);
+  --bg-toolbar: rgba(28, 28, 30, 0.78);
+  --bg-panel: #1c1c1e;
+  --bg-btn: #2c2c2e;
+  --bg-input: #2c2c2e;
+  --bg-subtle: rgba(120, 120, 128, 0.24);
+  --hover-bg: rgba(120, 120, 128, 0.22);
+
+  --text-primary: #ffffff;
+  --text-secondary: rgba(235, 235, 245, 0.65);
+  --text-muted: rgba(235, 235, 245, 0.38);
+
+  --accent-solid: #0a84ff;
+  --accent-fill: #0974df;
+  --accent-on: #ffffff;
+  --focus-ring: #0a84ff;
+  --nav-active-bg: rgba(10, 132, 255, 0.22);
+  --nav-active-fg: #66b2ff;
+
+  --border-hairline: rgba(84, 84, 88, 0.55);
+  --border-rail: rgba(255, 255, 255, 0.08);
+  --border-toolbar: rgba(255, 255, 255, 0.08);
+  --border-panel: transparent;
+  --border-control: rgba(255, 255, 255, 0.15);
+  --border-control-hover: rgba(255, 255, 255, 0.28);
+
+  --segment-track: rgba(118, 118, 128, 0.24);
+  --segment-selected: #636366;
+  --segment-selected-fg: #ffffff;
+  --shadow-seg: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-panel: 0 0 0 1px rgba(255, 255, 255, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --shadow-cta: 0 1px 2px rgba(0, 0, 0, 0.45);
+
+  --switch-off: #39393d;
+  --switch-on: #30d158;
+  --switch-thumb: #ffffff;
+  --switch-thumb-on: #ffffff;
+
+  --ok-solid: #30d158;
+  --ok-bg: rgba(48, 209, 88, 0.18);
+  --ok-fg: #5de27e;
+  --warn-solid: #ff9f0a;
+  --warn-bg: rgba(255, 159, 10, 0.20);
+  --warn-fg: #ffb84d;
+  --err-solid: #ff453a;
+  --err-fill: #d83b31;
+  --err-bg: rgba(255, 69, 58, 0.18);
+  --err-fg: #ff766e;
+  --err-border: rgba(255, 69, 58, 0.42);
+
+  --bg-toast: rgba(44, 44, 46, 0.94);
+  --fg-toast: #ffffff;
+  --border-toast: rgba(255, 255, 255, 0.14);
+  --shadow-toast: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+
+/* Liquid Glass strictly on functional chrome (sidebar & unified toolbar), never content */
+:root[data-style="apple"] .nav-rail,
+:root[data-style="apple"] .command-bar {
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
+}
+
+/* Inset grouped separators */
+:root[data-style="apple"] .control-row {
+  position: relative;
+  border-bottom: 0;
+}
+
+:root[data-style="apple"] .control-row + .control-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 0;
+  height: 1px;
+  background: var(--border-hairline);
+}
+
+:root[data-style="apple"] .seg-progress {
+  height: 4px;
+  gap: 1.5px;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-style="apple"] .nav-rail,
+  :root[data-style="apple"] .command-bar {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background: var(--bg-panel);
+  }
+}

@@ -1,0 +1,336 @@
+/* Style 4: Spatial 空间玻璃风 — Strict visionOS HIG (floating glass window + leading vertical capsule ornament + bottom ornament dock) */
+
+:root[data-style="spatial"] {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif;
+  --font-mono: "SF Mono", "Cascadia Mono", Consolas, monospace;
+  --body-size: 13.5px;
+  --radius-panel: 20px;
+  --radius-control: 14px;
+  --radius-nav: 999px;
+  --radius-btn: 999px;
+  --radius-seg: 999px;
+  --radius-seg-item: 999px;
+  --radius-pill: 999px;
+  --radius-toast: 22px;
+  --gap-grid: 14px;
+  --motion-fast: 260ms;
+  --ease-main: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --sw-w: 44px;
+  --sw-h: 26px;
+  --sw-thumb: 20px;
+  --sw-pad: 2px;
+}
+
+:root[data-style="spatial"][data-theme="light"] {
+  --bg-canvas: #dce4f0;
+  --spatial-ambient:
+    radial-gradient(ellipse at 18% 12%, rgba(255, 255, 255, 0.92), transparent 55%),
+    radial-gradient(ellipse at 86% 85%, rgba(167, 199, 252, 0.52), transparent 55%),
+    linear-gradient(145deg, #d7e1ef 0%, #eaf0f8 48%, #d2dceb 100%);
+
+  --bg-workspace: rgba(255, 255, 255, 0.62);
+  --bg-rail: rgba(255, 255, 255, 0.66);
+  --bg-toolbar: rgba(255, 255, 255, 0.34);
+  --bg-panel: rgba(255, 255, 255, 0.58);
+  --bg-btn: rgba(255, 255, 255, 0.62);
+  --bg-input: rgba(255, 255, 255, 0.68);
+  --bg-subtle: rgba(15, 23, 42, 0.08);
+  --hover-bg: rgba(255, 255, 255, 0.82);
+
+  --glass-rim: rgba(255, 255, 255, 0.85);
+  --glass-spec: inset 0 1px 0 rgba(255, 255, 255, 0.9), inset 0 -1px 0 rgba(15, 23, 42, 0.05);
+  --glass-shadow: 0 22px 54px rgba(24, 39, 75, 0.16), 0 4px 14px rgba(24, 39, 75, 0.08);
+  --glass-panel-shadow: 0 6px 20px rgba(24, 39, 75, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.78);
+
+  --text-primary: #0f172a;
+  --text-secondary: rgba(15, 23, 42, 0.72);
+  --text-muted: rgba(15, 23, 42, 0.45);
+
+  --accent-solid: #1d4ed8;
+  --accent-fill: #1d4ed8;
+  --accent-on: #ffffff;
+  --focus-ring: #2563eb;
+  --nav-active-bg: rgba(255, 255, 255, 0.92);
+  --nav-active-fg: #1e40af;
+
+  --border-hairline: rgba(15, 23, 42, 0.10);
+  --border-rail: rgba(255, 255, 255, 0.85);
+  --border-toolbar: rgba(15, 23, 42, 0.08);
+  --border-panel: rgba(255, 255, 255, 0.78);
+  --border-control: rgba(15, 23, 42, 0.16);
+  --border-control-hover: rgba(29, 78, 216, 0.35);
+
+  --segment-track: rgba(15, 23, 42, 0.08);
+  --segment-selected: rgba(255, 255, 255, 0.92);
+  --segment-selected-fg: #0f172a;
+  --shadow-seg: 0 2px 6px rgba(15, 23, 42, 0.10);
+  --shadow-panel: var(--glass-panel-shadow);
+  --shadow-cta: 0 6px 18px rgba(29, 78, 216, 0.28);
+
+  --switch-off: rgba(15, 23, 42, 0.18);
+  --switch-on: #2563eb;
+  --switch-thumb: #ffffff;
+  --switch-thumb-on: #ffffff;
+
+  --ok-solid: #16a34a;
+  --ok-bg: rgba(22, 163, 74, 0.14);
+  --ok-fg: #14532d;
+  --warn-solid: #d97706;
+  --warn-bg: rgba(217, 119, 6, 0.16);
+  --warn-fg: #78350f;
+  --err-solid: #dc2626;
+  --err-fill: #c81e1e;
+  --err-bg: rgba(220, 38, 38, 0.14);
+  --err-fg: #7f1d1d;
+  --err-border: rgba(220, 38, 38, 0.38);
+
+  --bg-toast: rgba(255, 255, 255, 0.84);
+  --fg-toast: #0f172a;
+  --border-toast: rgba(255, 255, 255, 0.92);
+  --shadow-toast: 0 12px 32px rgba(24, 39, 75, 0.18);
+}
+
+:root[data-style="spatial"][data-theme="dark"] {
+  --bg-canvas: #0d111a;
+  --spatial-ambient:
+    radial-gradient(ellipse at 20% 10%, rgba(56, 86, 152, 0.38), transparent 52%),
+    radial-gradient(ellipse at 85% 90%, rgba(30, 58, 95, 0.42), transparent 55%),
+    linear-gradient(155deg, #0b0f18 0%, #141a28 52%, #0d111b 100%);
+
+  --bg-workspace: rgba(34, 39, 52, 0.56);
+  --bg-rail: rgba(42, 48, 62, 0.62);
+  --bg-toolbar: rgba(255, 255, 255, 0.04);
+  --bg-panel: rgba(255, 255, 255, 0.07);
+  --bg-btn: rgba(255, 255, 255, 0.10);
+  --bg-input: rgba(15, 20, 30, 0.55);
+  --bg-subtle: rgba(255, 255, 255, 0.10);
+  --hover-bg: rgba(255, 255, 255, 0.16);
+
+  --glass-rim: rgba(255, 255, 255, 0.22);
+  --glass-spec: inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 0 -1px 0 rgba(0, 0, 0, 0.25);
+  --glass-shadow: 0 28px 70px rgba(0, 0, 0, 0.58), 0 6px 20px rgba(0, 0, 0, 0.36);
+  --glass-panel-shadow: 0 8px 24px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+
+  --text-primary: rgba(255, 255, 255, 0.96);
+  --text-secondary: rgba(241, 245, 249, 0.72);
+  --text-muted: rgba(241, 245, 249, 0.44);
+
+  --accent-solid: #60a5fa;
+  --accent-fill: #2563eb;
+  --accent-on: #ffffff;
+  --focus-ring: #93c5fd;
+  --nav-active-bg: rgba(255, 255, 255, 0.22);
+  --nav-active-fg: #ffffff;
+
+  --border-hairline: rgba(255, 255, 255, 0.11);
+  --border-rail: rgba(255, 255, 255, 0.20);
+  --border-toolbar: rgba(255, 255, 255, 0.10);
+  --border-panel: rgba(255, 255, 255, 0.14);
+  --border-control: rgba(255, 255, 255, 0.18);
+  --border-control-hover: rgba(255, 255, 255, 0.36);
+
+  --segment-track: rgba(255, 255, 255, 0.10);
+  --segment-selected: rgba(255, 255, 255, 0.24);
+  --segment-selected-fg: #ffffff;
+  --shadow-seg: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  --shadow-panel: var(--glass-panel-shadow);
+  --shadow-cta: 0 6px 20px rgba(37, 99, 235, 0.42);
+
+  --switch-off: rgba(255, 255, 255, 0.20);
+  --switch-on: #3b82f6;
+  --switch-thumb: #ffffff;
+  --switch-thumb-on: #ffffff;
+
+  --ok-solid: #4ade80;
+  --ok-bg: rgba(74, 222, 128, 0.18);
+  --ok-fg: #86efac;
+  --warn-solid: #fbbf24;
+  --warn-bg: rgba(251, 191, 36, 0.20);
+  --warn-fg: #fde68a;
+  --err-solid: #f87171;
+  --err-fill: #dc2626;
+  --err-bg: rgba(248, 113, 113, 0.20);
+  --err-fg: #fecaca;
+  --err-border: rgba(248, 113, 113, 0.42);
+
+  --bg-toast: rgba(42, 48, 62, 0.84);
+  --fg-toast: #ffffff;
+  --border-toast: rgba(255, 255, 255, 0.22);
+  --shadow-toast: 0 16px 40px rgba(0, 0, 0, 0.55);
+}
+
+/* Radical Spatial 3-Piece Shell: Leading Capsule Ornament + Floating Glass Window + Bottom Ornament Dock */
+:root[data-style="spatial"] .app-shell {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  padding: 16px 20px 80px 92px;
+  background: var(--spatial-ambient);
+  position: relative;
+}
+
+/* Detached Leading Vertical Floating Ornament (visionOS WN-04 / OR-03) */
+:root[data-style="spatial"] .nav-rail {
+  position: fixed;
+  left: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 60px;
+  height: auto;
+  max-height: calc(100vh - 120px);
+  padding: 10px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-rail);
+  box-shadow: var(--glass-shadow), var(--glass-spec);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  backdrop-filter: blur(28px) saturate(165%);
+  align-items: center;
+  gap: 6px;
+  z-index: 30;
+}
+
+:root[data-style="spatial"] .brand-header,
+:root[data-style="spatial"] .rail-footer,
+:root[data-style="spatial"] .nav-label,
+:root[data-style="spatial"] .nav-count {
+  display: none;
+}
+
+:root[data-style="spatial"] .nav-group {
+  gap: 6px;
+  align-items: center;
+  flex: none;
+}
+
+:root[data-style="spatial"] .nav-item {
+  width: 46px;
+  height: 46px;
+  min-height: 46px;
+  padding: 0;
+  justify-content: center;
+  position: relative;
+}
+
+:root[data-style="spatial"] .nav-item-lead {
+  gap: 0;
+}
+
+:root[data-style="spatial"] #navDnsState {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+}
+
+:root[data-style="spatial"] .nav-item.active {
+  box-shadow: var(--glass-panel-shadow);
+}
+
+/* Main Floating Regular Glass Window (visionOS WN-01) */
+:root[data-style="spatial"] .workspace {
+  flex: 1;
+  max-width: 1220px;
+  border-radius: 30px;
+  border: 1px solid var(--glass-rim);
+  box-shadow: var(--glass-shadow), var(--glass-spec);
+  -webkit-backdrop-filter: blur(32px) saturate(160%);
+  backdrop-filter: blur(32px) saturate(160%);
+  overflow: hidden;
+}
+
+:root[data-style="spatial"] .command-bar {
+  padding: 12px 24px;
+  min-height: 58px;
+}
+
+:root[data-style="spatial"] .command-title {
+  font-size: 19px;
+  font-weight: 600;
+}
+
+/* Keep chrome clean: Bottom Ornament Dock carries style switcher, theme toggle & primary CTA */
+:root[data-style="spatial"] #headerStyleSwitcher,
+:root[data-style="spatial"] #themeToggleBtn,
+:root[data-style="spatial"] #headerPrimaryCta {
+  display: none;
+}
+
+:root[data-style="spatial"] .content-scroll {
+  padding: 18px 24px 28px;
+}
+
+/* Bottom Floating Ornament Dock (visionOS WN-05 / OR-02) */
+:root[data-style="spatial"] .spatial-dock {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  position: fixed;
+  left: calc(50% + 36px);
+  bottom: 16px;
+  transform: translateX(-50%);
+  height: 50px;
+  padding: 0 8px 0 16px;
+  border-radius: 999px;
+  background: var(--bg-rail);
+  border: 1px solid var(--glass-rim);
+  box-shadow: var(--glass-shadow), var(--glass-spec);
+  -webkit-backdrop-filter: blur(28px) saturate(170%);
+  backdrop-filter: blur(28px) saturate(170%);
+  z-index: 40;
+}
+
+:root[data-style="spatial"] .dock-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+:root[data-style="spatial"] .dock-sep {
+  width: 1px;
+  height: 22px;
+  background: var(--border-hairline);
+}
+
+:root[data-style="spatial"] .toast-stack {
+  bottom: 78px;
+  right: 28px;
+}
+
+:root[data-style="spatial"] .toast {
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  backdrop-filter: blur(22px) saturate(160%);
+}
+
+/* Gaze specular hover feedback (visionOS EH-03 / MD-02) */
+@media (hover: hover) {
+  :root[data-style="spatial"] .nav-item:hover,
+  :root[data-style="spatial"] .btn:not(:disabled):not(.btn-primary):hover,
+  :root[data-style="spatial"] .style-card:not(.active):hover {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 4px 14px rgba(0, 0, 0, 0.10);
+  }
+}
+
+/* Accessibility: Reduced Transparency fallback (visionOS ACC-06) */
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-style="spatial"] .nav-rail,
+  :root[data-style="spatial"] .workspace,
+  :root[data-style="spatial"] .spatial-dock,
+  :root[data-style="spatial"] .toast {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  :root[data-style="spatial"][data-theme="light"] .workspace,
+  :root[data-style="spatial"][data-theme="light"] .nav-rail,
+  :root[data-style="spatial"][data-theme="light"] .spatial-dock {
+    background: #ffffff;
+  }
+  :root[data-style="spatial"][data-theme="dark"] .workspace,
+  :root[data-style="spatial"][data-theme="dark"] .nav-rail,
+  :root[data-style="spatial"][data-theme="dark"] .spatial-dock {
+    background: #1c202a;
+  }
+}

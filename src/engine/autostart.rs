@@ -1,21 +1,20 @@
 //! Windows logon auto-start manager (silent elevated Task Scheduler + HKCU Run fallback).
 
-use crate::backup::BackupManager;
-use crate::util::{
-    is_admin, reg_delete_value, reg_read_string, reg_write_string, run_cmd, xml_escape,
-};
+use crate::platform::{xml_escape, HostPort, RegHive};
+use crate::store::SnapshotStore;
 use serde_json::{json, Value};
 use std::fs;
-use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
 
 pub const TASK_NAME: &str = "StreamSmoothAutoStart";
 const RUN_REG_PATH: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE_NAME: &str = "StreamSmooth";
 
-pub fn build_launch_command(minimized: bool, autostart_flag: bool) -> (String, String) {
-    let exe = std::env::current_exe()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "StreamSmooth.exe".to_string());
+pub fn build_launch_command(
+    host: &dyn HostPort,
+    minimized: bool,
+    autostart_flag: bool,
+) -> (String, String) {
+    let exe = host.current_exe();
     let mut flags = Vec::new();
     if minimized {
         flags.push("--minimized");
@@ -26,9 +25,9 @@ pub fn build_launch_command(minimized: bool, autostart_flag: bool) -> (String, S
     (exe, flags.join(" "))
 }
 
-fn build_task_xml(executable: &str, arguments: &str) -> String {
-    let user = std::env::var("USERNAME").unwrap_or_default();
-    let domain = std::env::var("USERDOMAIN").unwrap_or_default();
+fn build_task_xml(host: &dyn HostPort, executable: &str, arguments: &str) -> String {
+    let user = host.env_var("USERNAME").unwrap_or_default();
+    let domain = host.env_var("USERDOMAIN").unwrap_or_default();
     let full_user = if !domain.is_empty() && !user.is_empty() {
         format!("{}\\{}", domain, user)
     } else {
@@ -89,15 +88,15 @@ fn build_task_xml(executable: &str, arguments: &str) -> String {
 
 fn write_utf16le_bom(path: &std::path::Path, content: &str) -> std::io::Result<()> {
     let mut bytes = Vec::with_capacity(2 + content.len() * 2);
-    bytes.extend_from_slice(&[0xFF, 0xFE]); // UTF-16 LE BOM
+    bytes.extend_from_slice(&[0xFF, 0xFE]);
     for unit in content.encode_utf16() {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
     fs::write(path, bytes)
 }
 
-pub fn get_autostart_status() -> Value {
-    let (rc, out, _) = run_cmd("schtasks", &["/Query", "/TN", TASK_NAME, "/FO", "LIST", "/V"]);
+pub fn get_autostart_status(host: &dyn HostPort) -> Value {
+    let (rc, out, _) = host.run_cmd("schtasks", &["/Query", "/TN", TASK_NAME, "/FO", "LIST", "/V"]);
     if rc == 0 && !out.is_empty() {
         let mut cmd_line = String::new();
         for line in out.lines() {
@@ -116,7 +115,7 @@ pub fn get_autostart_status() -> Value {
         });
     }
 
-    if let Some(run_val) = reg_read_string(HKEY_CURRENT_USER, RUN_REG_PATH, RUN_VALUE_NAME) {
+    if let Some(run_val) = host.reg_read_string(RegHive::Hkcu, RUN_REG_PATH, RUN_VALUE_NAME) {
         return json!({
             "enabled": true,
             "mode": "registry_user",
@@ -131,11 +130,16 @@ pub fn get_autostart_status() -> Value {
     })
 }
 
-pub fn set_autostart(enable: bool, start_minimized: bool, backup_mgr: &BackupManager) -> Value {
+pub fn set_autostart(
+    host: &dyn HostPort,
+    enable: bool,
+    start_minimized: bool,
+    snapshots: &SnapshotStore,
+) -> Value {
     if !enable {
-        let _ = run_cmd("schtasks", &["/Delete", "/TN", TASK_NAME, "/F"]);
-        reg_delete_value(HKEY_CURRENT_USER, RUN_REG_PATH, RUN_VALUE_NAME);
-        backup_mgr.log(
+        let _ = host.run_cmd("schtasks", &["/Delete", "/TN", TASK_NAME, "/F"]);
+        host.reg_delete_value(RegHive::Hkcu, RUN_REG_PATH, RUN_VALUE_NAME);
+        snapshots.log(
             "INFO",
             "AUTOSTART_DISABLE",
             "已关闭开机自启（已清理任务计划与注册表 Run 项）",
@@ -145,13 +149,13 @@ pub fn set_autostart(enable: bool, start_minimized: bool, backup_mgr: &BackupMan
             "mode": "disabled",
             "enabled": false,
             "message": "已关闭开机自启",
-            "status": get_autostart_status(),
+            "status": get_autostart_status(host),
         });
     }
 
-    let (exe, args) = build_launch_command(start_minimized, true);
-    if is_admin() {
-        let xml = build_task_xml(&exe, &args);
+    let (exe, args) = build_launch_command(host, start_minimized, true);
+    if host.is_admin() {
+        let xml = build_task_xml(host, &exe, &args);
         let tmp_path = std::env::temp_dir().join(format!("ss_autostart_{}.xml", std::process::id()));
         if let Err(e) = write_utf16le_bom(&tmp_path, &xml) {
             return json!({
@@ -159,11 +163,12 @@ pub fn set_autostart(enable: bool, start_minimized: bool, backup_mgr: &BackupMan
                 "mode": "disabled",
                 "enabled": false,
                 "message": format!("写入临时任务 XML 失败: {}", e),
-                "status": get_autostart_status(),
+                "status": get_autostart_status(host),
             });
         }
         let tmp_str = tmp_path.to_string_lossy().into_owned();
-        let (rc, out, err) = run_cmd("schtasks", &["/Create", "/TN", TASK_NAME, "/XML", &tmp_str, "/F"]);
+        let (rc, out, err) =
+            host.run_cmd("schtasks", &["/Create", "/TN", TASK_NAME, "/XML", &tmp_str, "/F"]);
         let _ = fs::remove_file(&tmp_path);
         if rc != 0 {
             return json!({
@@ -171,11 +176,11 @@ pub fn set_autostart(enable: bool, start_minimized: bool, backup_mgr: &BackupMan
                 "mode": "disabled",
                 "enabled": false,
                 "message": format!("创建高权限开机任务失败: {}", if err.is_empty() { out } else { err }),
-                "status": get_autostart_status(),
+                "status": get_autostart_status(host),
             });
         }
-        reg_delete_value(HKEY_CURRENT_USER, RUN_REG_PATH, RUN_VALUE_NAME);
-        backup_mgr.log(
+        host.reg_delete_value(RegHive::Hkcu, RUN_REG_PATH, RUN_VALUE_NAME);
+        snapshots.log(
             "INFO",
             "AUTOSTART_TASK_ON",
             &format!("已启用高权限开机自启: {} {}", exe, args),
@@ -185,26 +190,26 @@ pub fn set_autostart(enable: bool, start_minimized: bool, backup_mgr: &BackupMan
             "mode": "task_scheduler_admin",
             "enabled": true,
             "message": "已开启高权限开机自启（登录时零 UAC 弹窗静默运行，可自动拉起 Smart DNS）",
-            "status": get_autostart_status(),
+            "status": get_autostart_status(host),
         });
     }
 
-    let _ = run_cmd("schtasks", &["/Delete", "/TN", TASK_NAME, "/F"]);
+    let _ = host.run_cmd("schtasks", &["/Delete", "/TN", TASK_NAME, "/F"]);
     let full_cmd = if args.is_empty() {
         format!("\"{}\"", exe)
     } else {
         format!("\"{}\" {}", exe, args)
     };
-    if let Err(e) = reg_write_string(HKEY_CURRENT_USER, RUN_REG_PATH, RUN_VALUE_NAME, &full_cmd) {
+    if let Err(e) = host.reg_write_string(RegHive::Hkcu, RUN_REG_PATH, RUN_VALUE_NAME, &full_cmd) {
         return json!({
             "ok": false,
             "mode": "disabled",
             "enabled": false,
             "message": format!("写入开机自启注册表失败: {}", e),
-            "status": get_autostart_status(),
+            "status": get_autostart_status(host),
         });
     }
-    backup_mgr.log(
+    snapshots.log(
         "INFO",
         "AUTOSTART_REG_ON",
         &format!("已启用标准权限开机自启: {}", full_cmd),
@@ -214,6 +219,41 @@ pub fn set_autostart(enable: bool, start_minimized: bool, backup_mgr: &BackupMan
         "mode": "registry_user",
         "enabled": true,
         "message": "已开启标准权限开机自启（如需开机自动启用 Smart DNS 守护，请提权后重新开启）",
-        "status": get_autostart_status(),
+        "status": get_autostart_status(host),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::fake_host::FakeHost;
+
+    #[test]
+    fn autostart_switches_cleanly_between_task_and_hkcu_run() {
+        let dir = std::env::temp_dir().join(format!("ss_v3_auto_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = SnapshotStore::new(Some(&dir));
+
+        let user_host = FakeHost::new(false);
+        user_host.set_cmd_default("schtasks /Query", 1, "", "not found");
+        let r_user = set_autostart(&user_host, true, true, &store);
+        assert_eq!(r_user["mode"], json!("registry_user"));
+        assert!(user_host
+            .reg_read_string(RegHive::Hkcu, RUN_REG_PATH, RUN_VALUE_NAME)
+            .unwrap()
+            .contains("--minimized --autostart"));
+
+        let admin_host = FakeHost::new(true);
+        admin_host
+            .reg_write_string(RegHive::Hkcu, RUN_REG_PATH, RUN_VALUE_NAME, "old")
+            .unwrap();
+        admin_host.set_cmd_default("schtasks /Query", 0, "Task To Run: C:\\Apps\\StreamSmooth.exe", "");
+        let r_admin = set_autostart(&admin_host, true, true, &store);
+        assert_eq!(r_admin["mode"], json!("task_scheduler_admin"));
+        assert_eq!(
+            admin_host.reg_read_string(RegHive::Hkcu, RUN_REG_PATH, RUN_VALUE_NAME),
+            None
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
